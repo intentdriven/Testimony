@@ -3,6 +3,7 @@ package cli
 
 import (
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -1406,7 +1407,6 @@ func resolveSession(fs *flag.FlagSet, dir string) (string, int) {
 // A map request includes a local repository path, so its output must stay
 // outside the session. Check all output paths before announcing inference.
 func resolveOutputSession(fs *flag.FlagSet, dir string, output *string, outside bool) (string, int) {
-	var manifestErr error
 	set := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "session" {
@@ -1429,12 +1429,16 @@ func resolveOutputSession(fs *flag.FlagSet, dir string, output *string, outside 
 			return "", usageErr(fmt.Errorf("%s: -session is required (no -session flag, and the current directory holds no regular %s file)",
 				fs.Name(), session.ManifestFile))
 		}
-		m, err := session.LoadManifest(".")
-		manifestErr = err
-		if err == nil && m.Session == "" {
-			return "", usageErr(fmt.Errorf("%s: -session is required (the current directory holds a %s, but it is not a session manifest: no %q field)",
-				fs.Name(), session.ManifestFile, "session"))
+	}
+	// File-only review can be given an explicit directory of review
+	// records. A manifest that is present must still identify a session.
+	m, manifestErr := session.LoadManifest(dir)
+	if manifestErr == nil && m.Session == "" {
+		if set {
+			return "", usageErr(fmt.Errorf("%s: -session must name a Testimony session (%s is missing the session field)", fs.Name(), session.ManifestFile))
 		}
+		return "", usageErr(fmt.Errorf("%s: -session is required (the current directory holds a %s, but it is not a session manifest: no %q field)",
+			fs.Name(), session.ManifestFile, "session"))
 	}
 	// Resolve parent components before cleaning the path. In particular,
 	// link/.. visits the linked folder's parent. Check and write the same
@@ -1463,9 +1467,10 @@ func resolveOutputSession(fs *flag.FlagSet, dir string, output *string, outside 
 	}
 	if !set {
 		fmt.Fprintf(os.Stderr, "%s: using session . (inferred from the current directory)\n", fs.Name())
-		if manifestErr != nil {
-			return "", fail(manifestErr)
-		}
+	}
+	verb, _, _ := strings.Cut(fs.Name(), " ")
+	if manifestErr != nil && !(set && verb == "review" && errors.Is(manifestErr, os.ErrNotExist)) {
+		return "", fail(manifestErr)
 	}
 	return dir, 0
 }
