@@ -5,8 +5,8 @@
   "meta": {
     "project_name": "Testimony",
     "schema_version": 1,
-    "setup_date": "2026-08-27",
-    "setup_version": "v0.6.6"
+    "setup_date": "2026-12-28",
+    "setup_version": "v0.19.2"
   },
   "oracle": {
     "backend": "host-delegated"
