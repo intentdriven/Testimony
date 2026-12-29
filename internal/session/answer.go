@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// MaxAnswerRows is the number of distinct three-digit IDs available
+// in each finding, draft, and code reference schema.
+const MaxAnswerRows = 1000
+
 // ReadAnswer reads one bounded answer from a file or stdin. Each command
 // checks its own rubric versions and record schema. An omitted rubric and a
 // bare array are valid. An explicit rubric must have a value.
@@ -23,10 +27,15 @@ func ReadAnswer(r io.Reader, field, label string) ([]json.RawMessage, string, er
 	if len(data) == 0 {
 		return nil, "", fmt.Errorf("empty answer: expected a JSON object or array of %s", label)
 	}
+	dec := json.NewDecoder(bytes.NewReader(data))
 	var rows []json.RawMessage
 	if data[0] == '[' {
-		if err := json.Unmarshal(data, &rows); err != nil {
+		rows, err := readAnswerArray(dec)
+		if err != nil {
 			return nil, "", fmt.Errorf("parse %s array: %w", label, err)
+		}
+		if len(bytes.TrimSpace(data[dec.InputOffset():])) != 0 {
+			return nil, "", fmt.Errorf("parse %s array: unexpected trailing data", label)
 		}
 		return rows, "", nil
 	}
@@ -36,7 +45,6 @@ func ReadAnswer(r io.Reader, field, label string) ([]json.RawMessage, string, er
 
 	// Read keys in order. Unmarshaling directly into a struct silently
 	// discards an earlier array or rubric when the answer repeats a key.
-	dec := json.NewDecoder(bytes.NewReader(data))
 	if _, err := dec.Token(); err != nil {
 		return nil, "", fmt.Errorf("parse answer: %w", err)
 	}
@@ -102,6 +110,9 @@ func readAnswerArray(dec *json.Decoder) ([]json.RawMessage, error) {
 	rows := make([]json.RawMessage, 0)
 	var row json.RawMessage
 	for dec.More() {
+		if len(rows) == MaxAnswerRows {
+			return nil, fmt.Errorf("too many records, exceeding the limit of %d", MaxAnswerRows)
+		}
 		row = nil // each RawMessage must own its bytes
 		if err := dec.Decode(&row); err != nil {
 			return nil, err

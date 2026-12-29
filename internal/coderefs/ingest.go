@@ -70,9 +70,6 @@ func Ingest(dir, repo string, r io.Reader) ([]Ref, error) {
 	if len(raws) == 0 {
 		return nil, fmt.Errorf("answer contains no references; refusing to overwrite %s", session.RefsFile)
 	}
-	if len(raws) > maxRefs {
-		return nil, fmt.Errorf("answer carries %d references, exceeding the limit of %d; the repository is read per reference, so the count is bounded before any is checked", len(raws), maxRefs)
-	}
 
 	var (
 		decoded []positioned

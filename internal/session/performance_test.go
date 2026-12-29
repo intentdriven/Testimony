@@ -64,6 +64,42 @@ func TestCheckFramingLastAllowedDelimiter(t *testing.T) {
 	}
 }
 
+func TestAnswerRowLimit(t *testing.T) {
+	full := strings.Repeat("{},", 999) + "{}"
+	for _, field := range []string{"findings", "tests", "refs"} {
+		for _, prefix := range []string{"", `{"` + field + `":`} {
+			suffix := ""
+			if prefix != "" {
+				suffix = "}"
+			}
+			valid := prefix + "[" + full + "]" + suffix
+			rows, _, err := ReadAnswer(strings.NewReader(valid), field, field)
+			if err != nil || len(rows) != 1000 {
+				t.Fatalf("%s at capacity: got %d rows, %v", field, len(rows), err)
+			}
+			for _, over := range []string{",{}]", ",{},"} {
+				// Refuse before allocating more records or parsing any tail.
+				rows, _, err := ReadAnswer(strings.NewReader(prefix+"["+full+over+suffix), field, field)
+				if err == nil || !strings.Contains(err.Error(), "exceeding the limit of 1000") || rows != nil {
+					t.Errorf("%s: returned %d rows, want a count refusal, got %v", field, len(rows), err)
+				}
+			}
+			if _, _, err := ReadAnswer(strings.NewReader(valid+" {}"), field, field); err == nil {
+				t.Errorf("%s: accepted trailing data", field)
+			}
+		}
+	}
+}
+
+func BenchmarkRejectAnswerRows(b *testing.B) {
+	input := "[" + strings.Repeat("{},", 50000) + "{}]"
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ReadAnswer(strings.NewReader(input), "findings", "findings")
+	}
+}
+
 func TestAnswerPreservesRecordsAcrossDecoderReads(t *testing.T) {
 	first := `{"id":"first"}`
 	last := `{"id":"` + strings.Repeat("x", 8192) + `"}`
@@ -331,7 +367,7 @@ func BenchmarkSessionIO(b *testing.B) {
 		}
 	})
 	b.Run("ReadAnswer", func(b *testing.B) {
-		doc, err := json.Marshal(map[string]any{"findings": rows[:1024]})
+		doc, err := json.Marshal(map[string]any{"findings": rows[:MaxAnswerRows]})
 		if err != nil {
 			b.Fatal(err)
 		}

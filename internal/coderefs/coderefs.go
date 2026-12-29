@@ -58,7 +58,7 @@ const maxPathBytes = 512
 // with a line, a bounded file read per distinct path) and an answer is untrusted
 // model output that could otherwise buy that work a hundred thousand times over
 // from one file.
-const maxRefs = 1000
+const maxRefs = session.MaxAnswerRows
 
 // Ref is one proposed reference from a confirmed finding to a source location —
 // one line of refs.jsonl. Reference lines carry no "kind" field; the schema is
