@@ -4,7 +4,7 @@
 
 In an empty library, **Explore a sample session** opens a private copy of the example. The sentence at 00:22 leads to **Replay clip** and a second **Save** click at 00:24.100. **Watch screen** plays from the current position. **Play** follows the audio and timeline. The welcome screen is the only place in the browser that offers to create a sample. Existing copies keep their own evidence, including copies without recordings.
 
-The speaker and camera indicate the available tracks. With no working sound, the pill reads **Silent replay** and the player explains that Play advances the timeline without sound. Each unavailable track has a crossed icon. An invalid audio offset or unreadable WAV leaves the screen recording available. The green **On this computer** label sits beside the session date. It describes storage on the machine running the local library. An exported copy can still leave that machine.
+The speaker and camera indicate the available tracks. Without working sound, **Silent replay** appears alongside the track icons. The accessible play control is labelled **Play silent timeline**. Each unavailable track has a crossed icon. An invalid audio offset or unreadable WAV leaves the screen recording available. The green **On this computer** label sits beside the session date. It describes storage on the machine running the local library. An exported copy can still leave that machine.
 
 ## Review coverage
 
@@ -17,7 +17,7 @@ The four reviews use the local changes against `d48237e`, including the files ab
 | [Report and complete session](../intents/shipped/itd-2612291348207288-alice-can-identify-an-exported-study-by.md) | [Specification](../specs/closed/spc-2612291348204785-alice-can-identify-an-exported-study-by.md) | 4/4 |
 | [Narrated offline sample](../intents/shipped/itd-2612291521091125-alice-tries-testimony-offline-hears-the.md) | [Specification](../specs/closed/spc-2612291521498808-alice-tries-testimony-offline-hears-the.md) | 4/4 |
 
-The v0.19.2 register contains 310 issues, 306 resolved, and 46 decisions. Compared with the [interface checks](2026-12-29-interface-checks.md), the 45 resolutions cover 29 bugs, two security issues, three performance issues, ten usability issues and an observation. Seven carry major severity. The count includes regressions in intermediate builds. The strict issue check finds no drift in 341 records. All 25 shipped intents have a review receipt and all five planned intents pass readiness. There are 26 closed specifications and five open ones. These are local records of the work, with no release or publication.
+The v0.19.2 register contains 317 issues, 313 resolved, and 53 decisions. Counts include regressions in intermediate builds. The strict issue check finds no drift in 348 records. There are 25 shipped intents, five planned intents, 26 closed specifications, and five open ones.
 
 ## Evidence and boundaries
 
@@ -42,9 +42,17 @@ The following observations come from local synthetic fixtures. Timings describe 
 | Cold recording start | Waiting for the audio clock reduces the measured gap between a marker and the accompanying click from 401 ms to 20 ms. A separate run with a forced 420 ms delay measures a 6 ms gap. A clock that never advances releases both streams and permits a retry without saving a session. |
 | Local tiny English model with 7.39 seconds of synthetic speech | The transcription request takes 251 ms in isolation and 241 and 243 ms in two concurrent profiles. The development binary takes 241 ms and the installed archive takes 289 ms for the same request. |
 
+## Tutorial and terminal checks
+
+- A new [sample](../../../internal/sample/) contains an 82-second recording. The 12-second landing-page clip matches its audio between 00:16 and 00:28. At 00:22 the local English recogniser hears “Hmm, I clicked save and nothing happened.” The change affects less than half a second of speech. The standalone recogniser run yields 15 utterances from the full recording, which merge with ten events. The bundled transcript uses ten authored segments.
+- In an empty library, an independent browser opens the narrated sample, selects the first bug, and plays the clip through 00:22. Both downloads succeed. The ten items in the ZIP match the standalone report and the nine session files byte for byte.
+- A fresh click-only session with external requests blocked records five events, including two Save clicks, and no audio or screen recording. Merging these events produces a report with both clicks.
+- The [terminal](../../../internal/cli/terminal.go) shows five columns of faders in three rows for start and open, with one line for help and status. Pseudo-terminal checks cover colour, monochrome, plain ASCII, an unset locale, and guided finding review. Back leaves F-002 pending. Saving a confirmation reduces the pending count from two to one.
+- The installer fixtures pass in sh, bash, and dash. Native installation uses a locally built Mac Arm archive. Build checks cover both architectures on macOS and Linux. The remaining three target binaries have no execution result in this check.
+
 ## Integration and remaining limits
 
-The standard and race-enabled Go suites each pass 827 top-level tests in 16 packages with no skips. The [browser checks](../../../internal/webui/testdata/browser/checks.js) pass in 19 Firefox profiles, including compact layouts, damaged sound and cancelled operations. The installed binary serves all 13 embedded resources. Removing and restoring the timeline between requests yields four HTTP 409 responses with no attachment across the two choices and both request methods. Three downloaded reports match the CLI byte for byte. Complete exports contain 10, three, four and eight files across a sample, two untranscribed recordings and a transcribed study. Each entry matches its source or the freshly rendered report.
+The [browser checks](../../../internal/webui/testdata/browser/checks.js) pass in 19 Firefox profiles, including compact layouts, damaged sound and cancelled operations. The installed binary serves all 13 embedded resources. Removing and restoring the timeline between requests yields four HTTP 409 responses with no attachment across the two choices and both request methods. Three downloaded reports match the CLI byte for byte. Complete exports contain 10, three, four and eight files across a sample, two untranscribed recordings and a transcribed study. Each entry matches its source or the freshly rendered report.
 
 A clean source copy builds without the development records. Installer fixtures pass in sh, bash and dash. Both macOS and Linux archives build for arm64 and amd64 and match their checksums. The macOS arm64 archive also passes native installation and an isolated offline sample with no helper commands. CLI comparisons cover 88 identical merges, 22 matching refusals with preserved timelines, 88 unchanged re-imports and 432 byte-identical reports.
 

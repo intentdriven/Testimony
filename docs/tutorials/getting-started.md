@@ -106,8 +106,9 @@ Testimony prints a local address for the settings demo. Paste it into
 your browser’s address bar. If Terminal reports that the port is busy,
 run `testimony record clicks -addr :8738` and use the address it prints.
 
-Leave Terminal open, change the display name in the browser, and click
-**Save**. How do you tell whether the change takes effect?
+Leave Terminal open. The [demo records field values](../explanation/privacy.md),
+so use a made-up name such as Alice. Click **Save**. How do you tell
+whether the change takes effect?
 
 Return to Terminal and press **Ctrl+C**. Run the printed
 `testimony merge` and `testimony report` commands in order. You can skip

@@ -6,7 +6,9 @@ The [open question](../../work/issues/open/iss-2612291534481051-the-five-bar-aud
 
 ## Comparison
 
-Testimony draws a [single path](../../../internal/webui/assets/ui.js) of five rounded white strokes on a [cyan, blue and violet tile](../../../internal/webui/assets/app.css). The middle bar is tallest, the second is taller than the fourth and both outside bars are equal. The terminal uses a related text waveform.
+The comparison covers the plain five-bar waveform on a cyan, blue, and violet tile. Its middle bar is tallest, the second is taller than the fourth, and the outside bars are equal. The plain waveform appears on speech controls.
+
+The [selected F06 design](../../work/decisions/dcn-2612291743181422-use-the-selected-f06-notch-mark-for.md) uses [three red sliders](../../../.github/assets/testimony.png) on the inner tracks. The [browser mark](../../../internal/webui/assets/ui.js) and [terminal version](../../../internal/cli/terminal.go) carry the same low, high, and middle settings. The comparison below covers the plain waveform only.
 
 | Public example | Similarities and differences |
 | --- | --- |
