@@ -1240,6 +1240,67 @@ async function retryAfterWrite(action, suffix, result) {
   } finally { window.fetch = request; }
 }
 
+async function switchSessionChecks() {
+  await waitFor(() => get('merge'), 'the first saved session');
+  const first = location.hash.slice(1);
+  const second = document.querySelector('.session:not([aria-current])').title;
+  const request = window.fetch;
+  const issues = [];
+  let resume, signal;
+  window.fetch = async (url, opts) => {
+    const response = await request(url, opts);
+    if (url === '/api/sessions/' + second && !resume) {
+      signal = opts?.signal;
+      await new Promise(resolve => { resume = resolve; });
+    }
+    return response;
+  };
+  try {
+    click('open-' + second);
+    await waitFor(() => resume, 'the old session request');
+    const before = get('merge');
+    click('open-' + first);
+    await waitFor(() => get('merge') && get('merge') !== before, 'the replacement session');
+    if (!signal?.aborted) issues.push('A superseded session read continued');
+  } finally {
+    window.fetch = request;
+    resume?.();
+  }
+  click('open-' + second);
+  await waitFor(() => location.hash.slice(1) === second, 'the next session');
+  click('merge');
+  await waitFor(() => get('export-report'), 'the merged session');
+  click('export-report');
+  await waitFor(() => get('download-archive'), 'the export preview');
+  let release, clicks = 0;
+  const original = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function() {
+    if (this.hasAttribute('download')) clicks++;
+    else original.call(this);
+  };
+  window.fetch = async (url, init) => {
+    const response = await request(url, init);
+    if (init?.method === 'HEAD') await new Promise(resolve => { release = resolve; });
+    return response;
+  };
+  try {
+    click('download-archive');
+    await waitFor(() => release, 'a pending archive');
+    history.back();
+    await waitFor(() => get('open-' + first).getAttribute('aria-current') === 'page', 'the prior session');
+    const dialog = document.querySelector('dialog[open]');
+    if (dialog && !dialog.inert) issues.push('Navigation left the old export open');
+    release();
+    await sleep(60);
+    if (clicks) issues.push('The earlier session downloaded after navigation');
+  } finally {
+    release?.();
+    window.fetch = request;
+    HTMLAnchorElement.prototype.click = original;
+  }
+  check(!issues.length, issues.join('. '));
+}
+
 async function exercise() {
   check(!/^#(access|launch)=/.test(location.hash), 'Access was left in the browser address');
   if (location.search === '?locked') {
@@ -1274,6 +1335,7 @@ async function exercise() {
     await dismissDialog();
     return;
   }
+  if (location.search === '?switch') return switchSessionChecks();
   if (location.search === '?navigation') return retryAfterWrite('merge', '/merge', 'entry-ev-001');
   if (location.search === '?existing') {
     await waitFor(() => get('merge'), 'an unmerged CLI session');

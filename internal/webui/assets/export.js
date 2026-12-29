@@ -1,6 +1,7 @@
 import {api, button, closeModal, control, el, icon, modal} from './ui.js';
 
-export async function showExport(path, name, {merged, links}) {
+export async function showExport(path, name, {merged, links}, task) {
+  const {signal} = task;
   const dlg = modal('Export session');
   const report = control('a', 'download-report', 'Download report only', 'btn');
   report.href = links.report;
@@ -21,6 +22,9 @@ export async function showExport(path, name, {merged, links}) {
         'Session details and recording links. No timeline is available yet. Keep the recordings beside the report to use the links.'),
       report), complete);
   dlg.showModal();
+  const leave = () => { if (dlg.open && !dlg.inert) closeModal(dlg); };
+  signal.addEventListener('abort', leave, {once: true});
+  dlg.addEventListener('close', () => task.abort(), {once: true});
 
   const error = el('p', 'form-error');
   error.setAttribute('role', 'alert');
@@ -34,7 +38,7 @@ export async function showExport(path, name, {merged, links}) {
     try {
       // GET checks the same choice again in case the session changes
       // between this preflight and the browser's download.
-      const response = await fetch(url, {method: 'HEAD'});
+      const response = await fetch(url, {method: 'HEAD', signal});
       if (!dlg.open || dlg.inert) return;
       if (!response.ok) {
         error.textContent = response.status === 409 ? 'The session changed or is busy. Refresh the library and reopen Export.' :
@@ -62,7 +66,7 @@ export async function showExport(path, name, {merged, links}) {
   // The standalone report remains available even when a raw file cannot
   // be opened. No download starts until the operator chooses a format.
   try {
-    const info = await api(path + '/export');
+    const info = await api(path + '/export', {signal});
     if (!dlg.open || dlg.inert) return;
     report.download = info.reportName;
     report.title = info.reportName;

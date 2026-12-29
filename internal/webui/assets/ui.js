@@ -196,6 +196,7 @@ export async function api(path, init) {
   let response;
   try {
     response = await apiFetch(path, init);
+    init?.signal?.throwIfAborted();
   } catch (err) {
     if (err.name === 'AbortError') throw err;
     throw Error('Testimony is unavailable. Check that the command is still running and open its private link.');

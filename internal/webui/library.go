@@ -30,6 +30,9 @@ type summary struct {
 }
 
 func (l *library) list(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Err() != nil {
+		return
+	}
 	dirs, err := os.ReadDir(l.opts.Root)
 	if err != nil {
 		http.Error(w, "Cannot read the session library. Check the directory permissions.", 500)
@@ -38,6 +41,9 @@ func (l *library) list(w http.ResponseWriter, r *http.Request) {
 	items := make([]summary, 0, len(dirs))
 	skipped := 0
 	for _, d := range dirs {
+		if r.Context().Err() != nil {
+			return
+		}
 		if !d.IsDir() || !visibleID(d.Name()) {
 			continue
 		}
@@ -124,6 +130,9 @@ type findingState struct {
 }
 
 func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
+	if r.Context().Err() != nil {
+		return
+	}
 	data := detail{ID: filepath.Base(dir), Manifest: m, Timeline: []timeline.Entry{}}
 	if video, _ := openVideo(dir); video != nil {
 		data.Video = true
@@ -144,6 +153,9 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 	if err == nil {
 		data.Merged = true
 		for i := range entries {
+			if r.Context().Err() != nil {
+				return
+			}
 			// Match the visible IDs and speech used to validate quotes.
 			e := &entries[i]
 			e.ID = session.SafeText(e.ID)
@@ -185,6 +197,9 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 		http.Error(w, "Cannot read timeline.jsonl. Check the file before merging again.", 422)
 		return
 	}
+	if r.Context().Err() != nil {
+		return
+	}
 	_, fs, vs, err := analyze.Load(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		http.Error(w, "Cannot read findings.jsonl. Check the file before reviewing.", 422)
@@ -209,7 +224,9 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 	if data.Video {
 		data.Links["video"] = l.access.download(data.ID, "video", "")
 	}
-	sendJSON(w, data)
+	if r.Context().Err() == nil {
+		sendJSON(w, data)
+	}
 }
 
 func reviewState(fs []analyze.Finding, vs []analyze.Verdict) findingState {

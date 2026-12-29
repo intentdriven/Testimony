@@ -12,7 +12,7 @@ messages.setAttribute('role', 'status');
 messages.hidden = true;
 const narrow = matchMedia('(max-width: 56.25em)');
 let sessions = new Map();
-let speech, updateSpeechAction, selected = '', player, transcribing, opening;
+let speech, updateSpeechAction, selected = '', player, transcribing, opening, exporting;
 const search = control('input', 'search-sessions', 'Search sessions');
 search.type = 'search';
 search.placeholder = 'Search sessions';
@@ -112,8 +112,7 @@ async function createSample(event) {
   const trigger = event.currentTarget;
   const focused = document.activeElement === trigger;
   // Navigation can supersede the write as well as the subsequent list request.
-  const ticket = {};
-  opening = ticket;
+  const ticket = beginOpening({});
   sampleBusy(true);
   try {
     const result = await api('sample', {method: 'POST'});
@@ -294,8 +293,7 @@ function libraryStatus(error, savedID) {
 
 async function reload(id, push = false, existingTicket) {
   if (!speech) libraryStatus();
-  const ticket = existingTicket || {};
-  if (!existingTicket) opening = ticket;
+  const ticket = existingTicket || beginOpening({});
   const previous = sessions;
   try {
     const data = await api('sessions');
@@ -322,12 +320,21 @@ async function reload(id, push = false, existingTicket) {
   }
 }
 
-async function openSession(id, push = false, saved = false) {
-  const ticket = {id, push};
+function beginOpening(ticket) {
+  // Writes and the library refresh after a save still need to finish.
+  // Only the previous detail and its download checks are disposable.
+  opening?.controller?.abort();
+  exporting?.abort();
+  exporting = null;
   opening = ticket;
+  return ticket;
+}
+
+async function openSession(id, push = false, saved = false) {
+  const ticket = beginOpening({id, push, controller: new AbortController()});
   closeDrawer();
   try {
-    const session = id ? await api('sessions/' + encodeURIComponent(id)) : null;
+    const session = id ? await api('sessions/' + encodeURIComponent(id), {signal: ticket.controller.signal}) : null;
     if (ticket !== opening) return;
     const focus = document.activeElement;
     const restore = content.contains(focus) || (focus === document.body && (push || !!player));
@@ -444,9 +451,14 @@ function workspace(s) {
   if (s.audioError) heading.append(el('p', 'small warn', s.audioError));
   if (s.merged || s.audio || s.video || s.audioError) {
     const trigger = button('export-report', 'Export', 'btn export', async () => {
+      if (opening || dialogOpen()) return;
+      exporting?.abort();
+      const task = new AbortController();
+      exporting = task;
       try {
         const {showExport} = await import('./export.js');
-        if (trigger.isConnected && !dialogOpen()) showExport(path, nameOf({...m, id: s.id}), s);
+        if (task.signal.aborted || !trigger.isConnected || dialogOpen()) return;
+        showExport(path, nameOf({...m, id: s.id}), s, task);
       } catch (e) { notice(e.message, true); }
     }, icon('download', 18), el('span', '', 'Export'));
     trigger.title = 'Export';

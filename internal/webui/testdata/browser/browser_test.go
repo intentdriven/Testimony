@@ -52,6 +52,7 @@ printf '%s' '{"transcription":[{"offsets":{"from":100,"to":550},"text":"Change t
 	for _, tc := range []struct{ size, model, query string }{
 		{"1440,900", model, ""},
 		{"943,730", model, "?locked"},
+		{"1130,782", model, "?switch"},
 		{"390,844", model, ""},
 		{"320,640", filepath.Join(tools, "unavailable.bin"), "?setup"},
 		{"414,860", filepath.Join(tools, "other.bin"), "?guide"},
@@ -147,7 +148,7 @@ user_pref("ui.prefersReducedMotion", 1);
 					}
 				}
 			}
-			if tc.query == "?existing" || tc.query == "?navigation" {
+			if tc.query == "?existing" || tc.query == "?navigation" || tc.query == "?switch" {
 				for i, name := range []string{"Study A", "Study B"} {
 					dir, err := session.Create(root, time.Unix(int64(i+1), 0), session.Manifest{App: name})
 					if err != nil {
