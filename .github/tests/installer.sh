@@ -68,7 +68,17 @@ cat > "$work/bin/gh" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
     "auth status") exit 0 ;;
-    "attestation verify") exit "${VERIFY_STATUS:-0}" ;;
+    "attestation verify")
+        if [ "$3" = --help ]; then
+            echo 'gh attestation verify'
+            [ "${LEGACY_GH:-0}" = 1 ] || echo '  --signer-workflow string'
+            exit 0
+        fi
+        if [ "${MISLEADING_ERROR:-0}" = 1 ]; then
+            echo 'verification unavailable: unknown flag in server reply' >&2
+            exit 1
+        fi
+        exit "${VERIFY_STATUS:-0}" ;;
     *) exit 1 ;;
 esac
 EOF
@@ -283,6 +293,39 @@ test ! -e premature || fail "downloaded before detecting missing install utility
 grep -Fq 'go install ./cmd/testimony' log || fail "missing build guidance for minimal environment"
 ln -s "$(command -v install)" detached-bin/install
 
+# A verifier can print a matching digest or a misleading diagnostic and
+# still fail. Neither is a successful verification.
+mkdir failed-digest
+cat > failed-digest/shasum <<'EOF'
+#!/bin/sh
+awk -v name="$TEST_ASSET" '$2 == name {print $1, "-"}' "$TMPDIR/assets/SHA256SUMS"
+exit 1
+EOF
+chmod +x failed-digest/shasum
+if TEST_ASSET="$asset" PATH="$work/failed-digest:$work/detached-bin" /bin/sh "$installer" --dir rejected-digest --no-deps >log 2>&1; then
+    fail "accepted failed checksum command"
+fi
+test ! -e rejected-digest/testimony || fail "installed despite failed checksum command"
+if MISLEADING_ERROR=1 /bin/sh "$installer" --dir rejected-attestation --no-deps >log 2>&1; then
+    fail "accepted failed provenance check containing an unrelated flag error"
+fi
+test ! -e rejected-attestation/testimony || fail "installed despite failed provenance verification"
+LEGACY_GH=1 VERIFY_STATUS=1 /bin/sh "$installer" --dir legacy-provenance --no-deps >log 2>&1 \
+    || fail "rejected a legacy verifier without signer support"
+grep -q 'checksum alone' log || fail "missing legacy verifier notice"
+mkdir probe-error
+cat > probe-error/grep <<'EOF'
+#!/bin/sh
+case "$*" in *--signer-workflow*) exit 2 ;; esac
+exec "$REAL_GREP" "$@"
+EOF
+chmod +x probe-error/grep
+if REAL_GREP="$(command -v grep)" PATH="$work/probe-error:$work/detached-bin" VERIFY_STATUS=1 \
+    /bin/sh "$installer" --dir failed-probe --no-deps >log 2>&1; then
+    fail "a verifier capability probe error was classified as missing support"
+fi
+grep -q 'attestation verification FAILED' log || fail "inconclusive probe skipped verification"
+
 mkdir no-checksum
 for utility in detached-bin/*; do
     case "$utility" in */shasum|*/sha256sum) continue ;; esac
@@ -432,6 +475,50 @@ for mapping in x86_64:amd64 aarch64:arm64; do
     grep -Fxq "requested ffmpeg-release-${mapping#*:}-static.tar.xz" log \
         || fail "wrong Linux ffmpeg archive for ${mapping%:*}"
 done
+
+# The optional download uses a disposable keyring. Exercise real status
+# parsing with a local fixture. No external key lookup or archive is needed.
+sed '/^main "\$@"/d' "$installer" > media-signature.sh
+cat >> media-signature.sh <<'EOF'
+tmp=$TMPDIR
+INSTALL_DIR="$tmp"
+fetch() { echo '{"zip":{"url":"https://test.invalid/helper.zip"}}' > "$2"; }
+unzip() { touch unpacked; }
+install() { touch "$tmp2/installed"; }
+gpg() {
+    case " $* " in
+        *" --recv-keys "*) echo "$GNUPGHOME" > "$tmp2/home"; return 0 ;;
+    esac
+    prefix='[GNUPG:] VALIDSIG'
+    fields='2026-01-01 1 0 4 0 1 10 00'
+    case "$mode" in
+        fail) echo "$prefix $EVERMEET_FPR $fields"; return 1 ;;
+        other) echo "[GNUPG:] NOTVALIDSIG $EVERMEET_FPR $fields" ;;
+        partial) echo "$prefix 1$EVERMEET_FPR $fields" ;;
+        expired) echo "[GNUPG:] EXPKEYSIG"; echo "$prefix $EVERMEET_FPR $fields" ;;
+        primary) echo "$prefix $EVERMEET_FPR $fields" ;;
+        subkey) echo "$prefix 1234 $fields $EVERMEET_FPR" ;;
+    esac
+}
+for mode in fail other partial expired primary subkey; do
+    tmp2=$(mktemp -d "$tmp/helper.XXXXXX")
+    if install_evermeet_tool ffmpeg; then
+        case "$mode" in primary|subkey) : ;; *) echo "accepted $mode" >> "$tmp/verify-errors" ;; esac
+    else
+        case "$mode" in primary|subkey) echo "rejected $mode" >> "$tmp/verify-errors" ;; esac
+    fi
+    read -r keyring < "$tmp2/home"
+    test ! -e "$keyring" || echo "left keyring" >> "$tmp/verify-errors"
+    case "$mode" in
+        primary|subkey) test -e "$tmp2/installed" || echo "missing helper" >> "$tmp/verify-errors" ;;
+        *) test ! -e "$tmp2/unpacked" && test ! -e "$tmp2/installed" || echo "unpacked $mode" >> "$tmp/verify-errors" ;;
+    esac
+done
+EOF
+/bin/sh media-signature.sh >log 2>errors || fail "signature fixture"
+if [ -s verify-errors ]; then
+    while read -r problem; do fail "signature helper $problem"; done < verify-errors
+fi
 
 # Installing the missing converter must keep a working timestamp reader.
 sed '/^main "\$@"/d' "$installer" > media-pair.sh

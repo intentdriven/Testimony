@@ -55,3 +55,6 @@ badge layout for the GitHub introduction.
   [Matroska element definitions](https://www.matroska.org/technical/elements.html)
   and [cue guidance](https://www.matroska.org/technical/cues.html)
   describe timing, keyframes and seek positions for locally recorded WebM.
+- [GnuPG status records](https://github.com/gpg/gnupg/blob/master/doc/DETAILS)
+  describe the signing key, primary key, and validity fields used to
+  check the optional media tools.

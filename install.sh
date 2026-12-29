@@ -142,9 +142,30 @@ fetch() { # fetch URL FILE
 }
 
 sha256_of() {
-    if have shasum; then shasum -a 256 "$1" | awk '{print $1}'
-    elif have sha256sum; then sha256sum "$1" | awk '{print $1}'
+    # Capture the verifier's own status. A pipeline can hide a read error.
+    if have shasum; then digest=$(shasum -a 256 < "$1") || return 1
+    elif have sha256sum; then digest=$(sha256sum < "$1") || return 1
     else die "need shasum or sha256sum to verify the download"
+    fi
+    digest=${digest%%[[:space:]]*}
+    case "$digest" in *[!0-9a-fA-F]*) return 1 ;; esac
+    [ "${#digest}" = 64 ] || return 1
+    printf '%s\n' "$digest"
+}
+
+# Only a known unsupported command or option qualifies for a legacy
+# fallback. An inconclusive probe still requires real verification.
+legacy_gh() {
+    if gh attestation verify --help >"$tmp/gh-help" 2>&1; then
+        grep -q 'gh attestation verify' "$tmp/gh-help" || return 1
+        if grep -q -e '--signer-workflow' "$tmp/gh-help"; then
+            return 1
+        else
+            # Only exit 1 means absent. A read error is inconclusive.
+            [ "$?" -eq 1 ]
+        fi
+    else
+        grep -qiE '^unknown command "(attestation|verify)" for "gh( attestation)?"' "$tmp/gh-help"
     fi
 }
 
@@ -208,7 +229,7 @@ install_binary() {
     fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || release_error "could not download SHA256SUMS from $base"
     want=$(awk -v f="$tarball" '$2 == f {print $1}' "$tmp/SHA256SUMS")
     [ -n "$want" ] || release_error "no entry for $tarball in SHA256SUMS"
-    got=$(sha256_of "$tmp/$tarball")
+    got=$(sha256_of "$tmp/$tarball") || release_error "could not compute SHA-256 for $tarball"
     [ "$got" = "$want" ] || release_error "SHA-256 mismatch for $tarball
   expected: $want
   got:      $got
@@ -240,16 +261,15 @@ Refusing to install."
         say "NOTE: 'gh' is installed but not authenticated — installed on the checksum alone."
         say "      'gh attestation verify' needs an authenticated gh; run 'gh auth login'"
         say "      (or set GH_TOKEN) and re-run to also verify SLSA build-provenance."
+    elif have gh && legacy_gh; then
+        say "NOTE: this gh lacks 'attestation verify --signer-workflow'. Installed on the checksum alone."
+        say "      Update gh (https://cli.github.com) and re-run to also verify build provenance."
     elif have gh; then
         say "Verifying SLSA build-provenance attestation with gh ..."
         if gh attestation verify "$tmp/$tarball" \
                --repo "$REPO" \
                --signer-workflow "$REPO/.github/workflows/release.yml" >"$tmp/attest.log" 2>&1; then
             say "Provenance verified: built by $REPO/.github/workflows/release.yml"
-        elif grep -qiE 'unknown (command|flag)' "$tmp/attest.log"; then
-            say "NOTE: this gh cannot verify attestations (it lacks 'attestation verify"
-            say "      --signer-workflow') — installed on the checksum alone. Update gh"
-            say "      (https://cli.github.com) and re-run to also verify build provenance."
         else
             sed 's/^/  gh: /' "$tmp/attest.log" >&2
             release_error "attestation verification FAILED for $tarball
@@ -413,16 +433,24 @@ install_evermeet_tool() {
         # signature made by any other key is rejected. Fail closed.
         gnupg=$(mktemp -d "$tmp/testimony-gpg.XXXXXX") \
             || { err "cannot create temporary keyring, skipping $tool"; return 1; }
-        status=$(GNUPGHOME="$gnupg" gpg --batch --no-auto-key-retrieve \
-                     --keyserver hkps://keys.openpgp.org \
-                     --recv-keys "$EVERMEET_FPR" >/dev/null 2>&1 \
-                 && GNUPGHOME="$gnupg" gpg --batch --no-auto-key-retrieve --status-fd 1 \
-                     --verify "$tmp2/$tool.zip.sig" "$tmp2/$tool.zip" 2>/dev/null) || true
-        rm -rf "$gnupg"
-        if printf '%s\n' "$status" | grep -q "VALIDSIG.*$EVERMEET_FPR"; then
+        # VALIDSIG names the signing key in field 3 and, for a signing
+        # subkey, its primary key in field 12. Expired keys can also
+        # produce VALIDSIG, so require a successful, clean verification.
+        if GNUPGHOME="$gnupg" gpg --batch --no-auto-key-retrieve \
+                --keyserver hkps://keys.openpgp.org --recv-keys "$EVERMEET_FPR" >/dev/null 2>&1 &&
+           GNUPGHOME="$gnupg" gpg --batch --no-auto-key-retrieve --status-fd 1 \
+                --verify "$tmp2/$tool.zip.sig" "$tmp2/$tool.zip" >"$gnupg/status" 2>/dev/null &&
+           awk -v key="$EVERMEET_FPR" '
+               $1 != "[GNUPG:]" { next }
+               $2 == "VALIDSIG" && NF >= 11 && ($3 == key || $12 == key) { valid = 1 }
+               $2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|FAILURE)$/ { bad = 1 }
+               END { exit !(valid && !bad) }
+           ' "$gnupg/status"; then
+            rm -rf "$gnupg"
             say "$tool GPG signature verified (pinned evermeet key $EVERMEET_FPR)."
         else
-            err "$tool GPG signature verification FAILED (not signed by the pinned evermeet key); refusing this build."
+            rm -rf "$gnupg"
+            err "$tool GPG signature verification FAILED. Refusing this build."
             return 1
         fi
     else
