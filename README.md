@@ -1,152 +1,103 @@
-# Testimony
+<div align="center">
+  <img src=".github/assets/testimony.png" width="116" height="116" alt="Testimony waveform with three red sliders">
+  <h1>Testimony</h1>
+  <p><strong>Listen to what your users said. See what they clicked.</strong></p>
+  <p>
+  <a href="https://github.com/intentdriven/Testimony/releases/latest"><img src="https://img.shields.io/github/v/release/intentdriven/Testimony" alt="Latest release"></a>
+  <a href="https://github.com/intentdriven/Testimony/actions/workflows/ci.yml"><img src="https://github.com/intentdriven/Testimony/actions/workflows/ci.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/intentdriven/Testimony/commits/main"><img src="https://img.shields.io/github/last-commit/intentdriven/Testimony?cacheSeconds=300" alt="Last commit"></a>
+  <br>
+  <a href="#install"><img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.22+"></a>
+  <a href="https://github.com/intentdriven/abcd"><img src="https://img.shields.io/badge/managed%20with-abcd-blue" alt="Managed with abcd"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/macOS-000000?logo=apple&amp;logoColor=white" alt="macOS"></a>
+  <a href="https://github.com/intentdriven/Testimony/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/Linux-core%20CI--tested-FCC624?logo=linux&amp;logoColor=black" alt="Linux core CI-tested"></a>
+  <br>
+  <a href="https://github.com/intentdriven/Testimony/releases/latest"><img src="https://img.shields.io/badge/status-experimental-orange?style=for-the-badge" alt="Experimental"></a>
+  </p>
+  <p><a href="#example">Watch the demo</a> · <a href="#install">Install</a> · <a href="#tutorial">First session</a> · <a href="docs/how-to/use-the-local-interface.md">Browser guide</a> · <a href="docs/reference/cli.md">Commands</a> · <a href="docs/explanation/privacy.md">Privacy</a></p>
+</div>
 
-Usability evidence, on the record.
+Testimony is a private workspace for reviewing usability sessions. It stores
+audio, screen recordings, and transcripts on your computer and transcribes
+speech locally. Select a sentence to see the clicks and terminal output
+around it, replay the recording, or share a report with your team.
 
-**Testimony** captures manual test sessions the way usability research does it — a
-screen recording plus concurrent *think-aloud* narration — and turns them into
-machine-readable, time-aligned records: a word-timestamped transcript merged with a
-timestamped interaction stream, rendered as a report that shows what was said next
-to what was done.
+## Example
 
-```
- voice    ──► local Whisper ──► transcript.jsonl ────┐
-                                                     ├─► timeline.jsonl ─► report.md
- clicks   ──► capture hooks ──┐                      │
- terminal ──► asciinema ──────┴─► interactions.jsonl ┘
-              (the raw terminal.cast is kept alongside, archival)
-
- page     ──► rrweb ──► events.rrweb.jsonl  (archival only; nothing downstream reads it)
-```
-
-Raw audio and video never leave your machine; only derived text is analysed. See
-[privacy](docs/explanation/privacy.md).
+![Session replay](.github/assets/session.gif)
 
 ## Install
 
-One line, no admin rights required (binary goes to `~/.local/bin`; the download
-is verified against the release's published checksums and, when an
-authenticated GitHub CLI (`gh`) is available, its SLSA build-provenance
-attestation):
+Open **Terminal**, paste this command, and press **Enter** (or **Return** on a Mac).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/REPPL/Testimony/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/intentdriven/Testimony/main/install.sh | sh
 ```
 
-The installer then offers to set up the pipeline's two dependencies — ffmpeg,
-which `record`'s capture (and `transcribe -audio`'s conversion) needs, and a
-local ASR engine (WhisperX or whisper.cpp) for `transcribe` — via Homebrew
-where available, or as user-local installs for machines without admin rights. Prefer to read before you
-run (sensible), or pass flags:
+If the installer shows a line starting with `export PATH=`, copy the whole
+line into Terminal and press **Enter**. You can skip the optional tools
+for this tutorial.
+
+## Tutorial
+
+Try an offline session with a synthetic voice and a screen recording.
+You don’t need a microphone.
+
+### 1. Open Testimony
+
+In Terminal, type the following command and press **Enter**.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/REPPL/Testimony/main/install.sh
-less install.sh && sh install.sh                 # inspect first
-curl -fsSL .../install.sh | sh -s -- --no-deps   # binary only
-curl -fsSL .../install.sh | sh -s -- --yes       # non-interactive, with dependencies
+testimony open
 ```
 
-Or build from source (requires Go): `git clone` this repository, then
-`go install ./cmd/testimony`. Engine options and setup:
-[transcribe a recording](docs/how-to/transcribe-a-recording.md).
+**Testimony opens in your web browser.** Leave the Terminal window open
+while you work. The browser connects to Testimony on your computer.
 
-## Quickstart
+If the page doesn’t open, copy the address starting with `http://` from
+Terminal, paste it into your browser’s address bar, and press **Enter**.
 
-Try the pipeline on the bundled synthetic session (needs a `git clone` of this
-repository — the installed binary alone does not carry `examples/`):
+### 2. Open the sample
 
-```sh
-testimony merge  -session examples/sample-session
-testimony report -session examples/sample-session
-open examples/sample-session/report.md
-```
+On the welcome screen, click **Explore a sample session**.
 
-Then capture a real one: `testimony record -demo` starts a capture session —
-recording your voice and clicks in one command — and prints every step. The
-session lands in `~/Testimony/sessions`, the same place whatever directory you
-run from; `-out DIR` puts it somewhere else. Voice
-and screen capture need macOS; elsewhere, `record` skips those streams and
-says so, and an external recording joins the session via `transcribe -audio`.
-The [getting-started tutorial](docs/tutorials/getting-started.md) walks the
-whole path — record, think aloud, transcribe, merge, report — in about five
-minutes. The result interleaves speech with interface events:
+<img src=".github/assets/welcome.png" width="720" alt="The welcome screen with Explore a sample session highlighted beside the recording and import buttons">
 
-```
-**[00:22] P1:** “Hm. I clicked save and nothing happened. No message, no
-spinner. I can't actually tell if it saved.”
-  - [00:24] click `[data-testid=save-btn]` "Save" (#general)
-```
+The **Timeline** shows what the participant said and did. **Findings**
+lists the moments to review.
 
-The demo app contains at least one intentional usability flaw. Find it by talking.
+<details>
+<summary>Already have sessions in your library?</summary>
 
-## Documentation
+Open a second Terminal window. Type `testimony sample` and press **Enter**.
+Return to your browser, click **Refresh library** in the sidebar, and
+open the new **Testimony demo** session.
 
-- [Tutorials](docs/tutorials/getting-started.md) — your first session, end to end.
-- [How-to guides](docs/how-to/) — [transcribe a recording](docs/how-to/transcribe-a-recording.md)
-  (engines, languages, offsets), [record a terminal session](docs/how-to/record-a-terminal-session.md)
-  (asciinema, two windows, one import), [analyse a session](docs/how-to/analyse-a-session.md)
-  (findings and verdicts), [draft regression tests](docs/how-to/draft-regression-tests.md)
-  (drafts and decisions), [instrument your own app](docs/how-to/instrument-your-own-app.md).
-- [Reference](docs/reference/) — the [command line](docs/reference/cli.md) and the
-  [session directory](docs/reference/session-directory.md).
-- [Explanation](docs/explanation/) — [how alignment works](docs/explanation/how-alignment-works.md),
-  [privacy](docs/explanation/privacy.md).
+</details>
 
-## Session directory
+### 3. Replay a moment
 
-Each session is one folder of small, inspectable files, created under `~/Testimony/sessions` unless `-out` names another root:
+Under **Findings**, click the first **Bug**. Testimony highlights the
+sentence at `00:22`. Under **Nearby actions**, you can see the participant
+click **Save** a second time at `00:24`.
 
-```
-~/Testimony/sessions/<timestamp>/
-  manifest.json        # app, participant, tasks, t0_epoch_ms (the shared clock anchor)
-  audio.wav            # 16 kHz mono ASR input, captured or converted (local only)
-  audio.offset.json    # audio→session offset for an external recording (local only)
-  screen.mp4           # screen capture, with record -video (local only)
-  events.rrweb.jsonl   # raw rrweb stream (archival)
-  terminal.cast        # raw asciicast, as recorded (archival; local only)
-  interactions.jsonl   # normalised interaction events
-  transcript.jsonl     # time-aligned utterances
-  timeline.jsonl       # merged, session-relative timeline
-  findings.jsonl       # analysis findings + verdicts
-  tests.jsonl          # regression-test drafts + decisions
-  refs.jsonl           # code references + decisions
-  report.md            # human-readable aligned record
-```
+<img src=".github/assets/moment.png" width="720" alt="The selected sentence between two Save clicks, with Replay clip highlighted next to Nearby actions">
 
-Exact schemas: [session directory reference](docs/reference/session-directory.md).
+Click **Replay clip** to hear the participant and see the screen as they
+saw it. Watch the button after the click. Can you tell whether the change
+was saved?
 
-## Status and roadmap
+### 4. Save the report
 
-Working today: `record` (managed capture — one command starts the recorders and
-stamps the session), `demo` (instrumented capture), `transcribe` (local WhisperX
-or whisper.cpp), `import` (an asciinema terminal recording joins the session's
-interaction stream on the shared clock), `merge`, `report`, the first-pass
-analysis layer — `analyze` (emit an analysis request, then validate the answer
-into findings, recording the backend and model you declare answered it) and
-`review` (record human verdicts) — the regression-test
-drafting layer, `draft-tests` (turn a confirmed finding into a proposed test
-case, then render the accepted ones as a Markdown test plan) with
-`review -kind tests` for the accept / edit / reject pass, and the
-codebase-mapping layer, `map` (hand a confirmed finding's selector or route to
-your assistant with the application's repository, validate the source
-references it returns, and render an issue draft per mapped finding) with
-`review -kind refs` for the accept / reject pass. `record` captures the
-microphone by default; screen video is opt-in with `-video`. The model work is
-host-delegated — the CLI never calls a model, holds no keys, and adds no network
-dependency — every finding is *unverified* until you confirm or reject it, and
-every drafted test and every code reference is a *proposal* until you accept
-it. Run the analysis request
-against a model on your own machine and no session content leaves it at any
-step; `findings.jsonl` and `report.md` carry your declaration that it did
-([analyse a session locally](docs/how-to/analyse-locally.md)).
+Close the clip with the **×** in the top-right corner. Click **Export**,
+then **Download report**. Your browser saves a Markdown file you can
+read in any text editor.
 
-Coming next, in user terms:
+Use **Download ZIP** if you also want the transcript, recordings, and any
+raw captures. Check the file list before sharing.
 
-- **Codebase mapping** — findings anchored to your code through the
-  `data-testid` selectors they were captured against.
-- **Reference capture** — narrated sessions over third-party apps, building a
-  tagged corpus of design preferences.
-- **A macOS app** wrapping the CLI core; Linux stays CLI-only.
+### 5. Finish
 
-## License
-
-MIT — see [LICENSE](LICENSE).
+Close the browser tab. Return to the Terminal window where you ran
+`testimony open` and press **Ctrl+C** to stop Testimony. Your sample
+stays in the library for next time.
