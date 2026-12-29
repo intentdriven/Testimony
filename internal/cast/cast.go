@@ -359,7 +359,7 @@ func (d *dropTally) add(code string) {
 // decision, and the count tells an operator their recorder captured keystrokes.
 func (d *dropTally) report(log io.Writer, blank int) {
 	if d.input > 0 {
-		fmt.Fprintf(log, "dropped %d input (i) event(s): keystrokes are never imported\n", d.input)
+		fmt.Fprintf(log, "dropped %d input (i) event(s) from the timeline. The original input remains in terminal.cast and the complete ZIP.\n", d.input)
 	}
 	// Ordered by code, so the line is deterministic whatever order the map
 	// iterates in — and ordered by the thing the operator reads it by, rather

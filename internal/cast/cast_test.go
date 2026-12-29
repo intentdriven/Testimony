@@ -175,7 +175,7 @@ func TestRunImportsFixture(t *testing.T) {
 	}
 	for _, want := range []string{
 		"offset: -2.00s (derived: cast header timestamp − manifest t0 (whole seconds, ±1s))",
-		"dropped 2 input (i) event(s): keystrokes are never imported",
+		"dropped 2 input (i) event(s) from the timeline. The original input remains in terminal.cast and the complete ZIP.",
 		// Ordered by code — m, r, x — not by the formatted string, whose leading
 		// count would sort "10 resize" above "2 exit".
 		"dropped 3 other event(s): 1 marker (m), 1 resize (r), 1 exit (x)",
@@ -1261,7 +1261,7 @@ func TestInputCountSurvivesTheTallyBound(t *testing.T) {
 		fmt.Sprintf(`[%d,"o","real output\r\n"]`, maxDropCodes+2),
 	)
 	_, log := mustRun(t, Options{SessionDir: dir, Cast: writeCast(t, lines...)})
-	if want := "dropped 2 input (i) event(s): keystrokes are never imported"; !strings.Contains(log, want) {
+	if want := "dropped 2 input (i) event(s) from the timeline. The original input remains in terminal.cast and the complete ZIP."; !strings.Contains(log, want) {
 		t.Errorf("want %q on stderr, got %q", want, log)
 	}
 }
