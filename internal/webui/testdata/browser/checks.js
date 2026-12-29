@@ -536,6 +536,29 @@ async function interruptedRecording() {
     await waitFor(() => get('transcribe'), 'saving audio with consent');
     check(prompts === 3 && !get('watch-screen'), 'A partial video was saved');
     checkMedia(true, false);
+
+    // A recorder may reject stop synchronously. A good microphone track
+    // still belongs to the participant and must be saveable.
+    location.hash = '';
+    await waitFor(() => get('welcome-record-session'), 'a take with a failing encoder');
+    let track;
+    window.MediaRecorder = class extends Recorder {
+      constructor(...args) { super(...args); track = this.stream.getVideoTracks()[0]; }
+      stop() { throw new DOMException('Encoder unavailable', 'InvalidStateError'); }
+    };
+    click('welcome-record-session');
+    await waitFor(() => get('record-screen'), 'screen capture after an interruption');
+    click('record-screen');
+    click('start-recording');
+    await waitFor(() => get('stop-recording'), 'a final recording');
+    await sleep(550);
+    click('stop-recording');
+    await waitFor(() => get('save-session'), 'saving audio after an encoder failed to stop');
+    check(track.readyState === 'ended' && /without video/i.test(get('save-session').innerText),
+      'An encoder failure left screen sharing on or hid audio recovery');
+    click('save-session');
+    await waitFor(() => get('transcribe'), 'the audio recovered from a failed encoder');
+    checkMedia(true, false);
   } finally {
     window.MediaRecorder = Recorder;
     window.AudioWorkletNode = Worklet;

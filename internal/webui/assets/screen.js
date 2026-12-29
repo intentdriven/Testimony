@@ -55,12 +55,19 @@ export function startVideo(stream, mimeType, stop) {
   recorder.start(1000);
   return async () => {
     const elapsed = performance.now() - start;
-    if (recorder.state !== 'inactive') recorder.stop();
-    track.stop();
+    try {
+      if (recorder.state !== 'inactive') recorder.stop();
+    } catch {
+      // Keep available chunks for recovery without blocking the microphone.
+      failed = true;
+      finished();
+    } finally {
+      track.stop();
+    }
     const timeout = setTimeout(() => { failed = true; finished(); }, 3000);
     await stopped;
     clearTimeout(timeout);
-    recorder.ondataavailable = null;
+    recorder.ondataavailable = recorder.onerror = recorder.onstop = track.onended = null;
     let video = new Blob(chunks, {type: mimeType.split(';')[0]});
     chunks.length = 0;
     if (video.type === 'video/webm' && !failed) video = await indexRecording(video, elapsed);
