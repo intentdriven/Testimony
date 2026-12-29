@@ -6,8 +6,8 @@ import (
 )
 
 const (
-	faderTop    = "\n    ╻ ╋ ╻\n  ┃ ┃ ┃ ╋ ┃  "
-	faderBottom = "\n    ┻ ┃ ╹\n"
+	faderTop    = "\n   ╻╋╻\n  ┃┃┃╋┃  "
+	faderBottom = "\n   ┻┃╹\n"
 )
 
 func TestUILaunchBanner(t *testing.T) {
@@ -23,7 +23,7 @@ func TestUILaunchBanner(t *testing.T) {
 	}{
 		{"no color", "xterm", "1", "en_GB.UTF-8", true, title + plain},
 		{"dumb", "dumb", "", "en_GB.UTF-8", true, title + plain},
-		{"ASCII", "xterm", "1", "C", true, "\n    | + |\n  | | | + |  testimony open\n    + | |\n" + plain},
+		{"ASCII", "xterm", "1", "C", true, "\n   |+|\n  |||+|  testimony open\n   +||\n" + plain},
 		{"redirected", "xterm", "", "en_GB.UTF-8", false,
 			address + "\nSession library: " + plainRoot + "\nTestimony is running on this computer. Press Ctrl+C to stop.\n"},
 	} {
@@ -46,7 +46,7 @@ func TestFaderColors(t *testing.T) {
 	v := outputView(true, false)
 	for _, text := range []string{v.start(), v.uiBanner("address", "library")} {
 		if strings.Count(text, "\x1b[1;31m╋\x1b[0m") != 2 || strings.Count(text, "\x1b[1;31m┻\x1b[0m") != 1 ||
-			!strings.Contains(text, "\x1b[1;36m┃ ┃ ┃\x1b[0m") || !strings.Contains(text, "\x1b[1mtestimony\x1b[0m") {
+			!strings.Contains(text, "\x1b[1;36m┃┃┃\x1b[0m") || !strings.Contains(text, "\x1b[1mtestimony\x1b[0m") {
 			t.Errorf("expected three red faders on cyan tracks: %q", text)
 		}
 	}
@@ -70,7 +70,7 @@ func TestTerminalTitles(t *testing.T) {
 		{true, false, "en_GB.UTF-8", "\n  \x1b[1;36m╻\x1b[0m\x1b[1;31m▂▔━\x1b[0m\x1b[1;36m╻\x1b[0m  \x1b[1mtestimony\x1b[0m", " \x1b[2mstatus\x1b[0m", ""},
 		{true, true, "en_GB.UTF-8", "\n  ╻▂▔━╻  testimony", " status", faderTop + "testimony" + faderBottom},
 		{true, true, "", "\n  ╻▂▔━╻  testimony", " status", faderTop + "testimony" + faderBottom},
-		{true, true, "C", "\n  |_^-|  testimony", " status", "\n    | + |\n  | | | + |  testimony\n    + | |\n"},
+		{true, true, "C", "\n  |_^-|  testimony", " status", "\n   |+|\n  |||+|  testimony\n   +||\n"},
 		{false, false, "en_GB.UTF-8", "\n  testimony", " status", "\n  testimony\n"},
 	} {
 		t.Setenv("LC_ALL", tc.locale)

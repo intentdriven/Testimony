@@ -120,15 +120,15 @@ func (v terminalView) bannerTitle(command string) string {
 	}
 	rail := func(s string) string { return v.paint("1;36", s) }
 	slider := func(s string) string { return v.paint("1;31", s) }
-	top, middle, bottom := "╻", "┃ ┃ ┃", "┃ ╹"
+	top, middle, bottom := "╻", "┃┃┃", "┃╹"
 	cross, foot, side := "╋", "┻", "┃"
 	if v.ascii {
-		top, middle, bottom = "|", "| | |", "| |"
+		top, middle, bottom = "|", "|||", "||"
 		cross, foot, side = "+", "+", "|"
 	}
-	return "  " + rail(top) + " " + slider(cross) + " " + rail(top) + "\n" +
-		"  " + rail(middle) + " " + slider(cross) + " " + rail(side) + "  " + title + "\n" +
-		"    " + slider(foot) + " " + rail(bottom)
+	return " " + rail(top) + slider(cross) + rail(top) + "\n" +
+		"  " + rail(middle) + slider(cross) + rail(side) + "  " + title + "\n" +
+		"   " + slider(foot) + rail(bottom)
 }
 
 func (v terminalView) uiBanner(address, root string) string {
