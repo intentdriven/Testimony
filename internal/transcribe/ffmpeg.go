@@ -79,16 +79,6 @@ func convertAudio(in, out string) error {
 	})
 }
 
-// mediaPath keeps local names like -draft.wav or 10:30.m4a from being
-// parsed as options or URLs. Do not clean user paths across symlinks.
-func mediaPath(path string) string {
-	first, _, _ := strings.Cut(path, "/")
-	if strings.HasPrefix(first, "-") || strings.Contains(first, ":") {
-		return "./" + path
-	}
-	return path
-}
-
 // convertRunner runs the actual ffmpeg conversion into the temp path. A var
 // only so a hermetic test can stand in for ffmpeg and pin the atomicConvert
 // wiring at the call site — a real ffmpeg failure on a bad input aborts before
@@ -99,7 +89,7 @@ var convertRunner = func(ffmpeg, in, tmpPath string) error {
 	// FFmpeg can otherwise report success for just the playable prefix
 	// of a damaged recording, or for a WAV header with no audio samples.
 	cmd := exec.Command(ffmpeg, "-y", "-xerror", "-abort_on", "empty_output",
-		"-i", mediaPath(in), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", mediaPath(tmpPath))
+		"-i", session.MediaPath(in), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", session.MediaPath(tmpPath))
 	// A bounded tail instead of CombinedOutput: a crafted or damaged container
 	// makes ffmpeg warn per packet, so its chatter is attacker-scalable, and
 	// only tail(≤800 bytes) is ever read — and only on error (see sink.go).
@@ -201,7 +191,7 @@ func deriveOffset(audio string, t0EpochMS int64) (float64, bool) {
 	// A large unrelated tag in the full format dump can crowd the
 	// creation time out of the bounded response and silently lose sync.
 	cmd := exec.CommandContext(ctx, ffprobe, "-v", "quiet", "-print_format", "json",
-		"-show_entries", "format_tags=creation_time", mediaPath(audio))
+		"-show_entries", "format_tags=creation_time", session.MediaPath(audio))
 	cmd.WaitDelay = 2 * time.Second // bound pipe draining if a helper inherited stdout
 	// The selected tag itself can still be oversized.
 	var out headSink

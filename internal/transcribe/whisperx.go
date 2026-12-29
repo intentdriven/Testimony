@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/intentdriven/Testimony/internal/session"
 	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
@@ -49,14 +50,14 @@ func runWhisperX(bin, wav string, opts Options) ([]segment, error) {
 	defer os.RemoveAll(tmp)
 
 	device, compute := resolveCompute(opts.Device, opts.Compute, runtime.GOOS, cudaVisible)
-	cmd := exec.Command(bin, mediaPath(wav),
+	cmd := exec.Command(bin, session.MediaPath(wav),
 		"--model", opts.Model,
 		"--language", opts.Language,
 		"--device", device,
 		"--compute_type", compute,
 		"--vad_method", resolveVAD(opts.VAD),
 		"--output_format", "json",
-		"--output_dir", mediaPath(tmp))
+		"--output_dir", session.MediaPath(tmp))
 	if raw, err := runWithHeartbeat(cmd, opts.Log, "whisperx"); err != nil {
 		return nil, fmt.Errorf("whisperx: %w\n%s", err, tail(raw))
 	}

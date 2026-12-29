@@ -65,6 +65,16 @@ const (
 	ReportFile       = "report.md"
 )
 
+// MediaPath keeps local names like -draft.wav or 10:30.m4a from being
+// parsed as options or URLs. Do not clean user paths across symlinks.
+func MediaPath(path string) string {
+	first, _, _ := strings.Cut(path, "/")
+	if strings.HasPrefix(first, "-") || strings.Contains(first, ":") {
+		return "./" + path
+	}
+	return path
+}
+
 // HasFile reports whether a session contains a regular file with this
 // name. A reference in a report must not follow a file outside the session.
 func HasFile(dir, name string) bool {
