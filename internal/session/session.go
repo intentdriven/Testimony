@@ -82,9 +82,10 @@ func HasRecording(dir string) bool {
 // the capture start instant so the directory name and t0_epoch_ms agree.
 const dirLayout = "2006-01-02_150405"
 
-// PrepareRoot creates the parent directory for a new session.
+// PrepareRoot creates missing library directories privately. Existing
+// directories keep the permissions chosen by their owner.
 func PrepareRoot(root string) (string, error) {
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", err
 	}
 	return ResolveDir(root)
@@ -116,7 +117,7 @@ func Create(outRoot string, now time.Time, m Manifest) (*os.File, error) {
 	// silently resolve to — and share — one directory. Reusing it would clobber
 	// the first session's manifest (its t0 anchor) and conflate the two sessions'
 	// append-only streams and capture files.
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, err
 	}
 	// Lock before the manifest exists so no pipeline command can see a

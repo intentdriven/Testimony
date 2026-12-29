@@ -55,6 +55,35 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+func TestNewSessionDirectoriesPrivate(t *testing.T) {
+	// A parent supplied by the operator may be shared. Leave its mode alone.
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(parent, "library", "sessions")
+	for _, dest := range []string{root, parent} {
+		lock, err := Create(dest, time.Now(), Manifest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		for _, dir := range []string{filepath.Dir(root), root, lock.Name(), parent} {
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := os.FileMode(0o700)
+			if dir == parent {
+				want = 0o750
+			}
+			if got := info.Mode().Perm(); got != want {
+				t.Errorf("%s permissions %o, want %o", filepath.Base(dir), got, want)
+			}
+		}
+	}
+}
+
 func TestCreateRespectsParentThroughLink(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real")

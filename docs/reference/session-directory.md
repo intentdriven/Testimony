@@ -42,12 +42,12 @@ playback prefers MP4 when both files have recognised headers. Playback
 also depends on the browser’s codec support. Video starts at session time
 zero. Narration uses the [audio offset](#audiooffsetjson).
 
-The browser and `sample` create session folders with owner-only
-permissions. Command-line capture requests `0755` for the
-session folder and `0644` for the manifest, subject to the system’s file
-creation mask. Other users with access to the parent folder may be able
-to read session files. These permissions do not restrict access through
-the running [local interface](../explanation/privacy.md#the-privacy-boundary).
+Testimony requests owner-only permissions (`0700`) for new library and
+session folders. The system’s file creation mask can restrict these
+permissions further. Existing folders keep their permissions. Files
+copied out of the session may be readable by other people. Access through
+the running [local interface](../explanation/privacy.md#the-privacy-boundary)
+is separate from folder permissions.
 
 ## File formats and limits
 

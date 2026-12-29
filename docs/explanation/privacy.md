@@ -15,10 +15,10 @@ until you stop it with Ctrl+C in the terminal.
 
 There is no login. While the server runs, other users and processes on the
 same computer can reach the library, including its recordings and exports.
-The library folder’s permissions also matter when the server is off.
-Command-line capture can create folders and files readable by other local
-users. Backups and synchronisation software can copy files from both the
-library and the browser’s downloads folder.
+Testimony creates new library and session folders with owner-only
+permissions. Existing folders keep their permissions. Check who can read
+them on a shared computer. Backups and synchronisation software can copy
+files from both the library and the browser’s downloads folder.
 
 The sample contains a synthetic voice reading the supplied transcript
 and a screen recording of the settings demo. Playing it needs no microphone,

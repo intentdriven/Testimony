@@ -490,7 +490,7 @@ func prepareDevices(root string, streams []string) (captureDevices, error) {
 	}
 	// Check the requested destination before spending time on a device
 	// probe. Only the timestamped session itself must wait for the probe.
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if _, err := session.PrepareRoot(root); err != nil {
 		return captureDevices{}, err
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")

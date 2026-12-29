@@ -21,6 +21,21 @@ import (
 	"github.com/intentdriven/Testimony/internal/session"
 )
 
+func TestDevicePreflightCreatesPrivateLibrary(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	root := filepath.Join(t.TempDir(), "library")
+	if _, err := prepareDevices(root, []string{streamMicrophone}); err == nil {
+		t.Fatal("expected a missing recorder")
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("recording library permissions %o, want 700", got)
+	}
+}
+
 // --- flags ---
 
 func TestStringSliceRepeatable(t *testing.T) {
