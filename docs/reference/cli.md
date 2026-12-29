@@ -254,6 +254,9 @@ at start-up.
 ## `testimony transcribe`
 
 Transcribes a voice recording into `transcript.jsonl` using a local ASR engine.
+The engine’s JSON output must be a regular file of at most 64 MiB.
+Testimony refuses symbolic links and keeps the existing transcript if the
+engine output fails these checks.
 
 ```
 testimony transcribe [-session DIR] [-audio FILE]

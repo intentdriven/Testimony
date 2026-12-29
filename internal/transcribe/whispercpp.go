@@ -94,7 +94,7 @@ func runWhisperCpp(ctx context.Context, bin, wav string, opts Options) ([]segmen
 		return nil, fmt.Errorf("%s: %w\n%s", whisperCppBinary, err, tail(raw))
 	}
 
-	raw, err := os.ReadFile(outBase + ".json")
+	raw, err := readEngineOutput(outBase + ".json")
 	if err != nil {
 		return nil, fmt.Errorf("%s output: %w", whisperCppBinary, err)
 	}

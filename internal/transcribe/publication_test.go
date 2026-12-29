@@ -36,6 +36,32 @@ printf '%s' '{"transcription":[{"offsets":{"from":0,"to":500},"text":"Save"}]}' 
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Error("started recognition before checking the existing interaction clock")
 	}
+
+	// With valid interactions the next obstacle may be the output itself.
+	if err := os.WriteFile(file, []byte(`{"t":1200,"kind":"click"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := timeline.Merge(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, session.TimelineFile)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0400); err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewTranscript(context.Background(), dir, "testdata/whispercpp.json", "en")
+	if err == nil || !strings.Contains(err.Error(), session.TimelineFile) {
+		t.Fatalf("expected read-only timeline error, got %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Error("ran the recognizer with a read-only timeline")
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Error("changed a read-only timeline")
+	}
 }
 
 func TestNewTranscriptCancelsWrappedRecognizer(t *testing.T) {
@@ -93,6 +119,9 @@ func TestFailedTranscriptionPreservesEvidence(t *testing.T) {
 		{"invalid output", EngineWhisperX, `printf '%s' '{"segments":[{}]}' > "$last/audio.json"`, "missing start", false, true},
 		{"correction", EngineWhisperX, "exit 1", "exit status 1", true, true},
 		{"whisper.cpp failure", EngineWhisperCpp, "exit 1", "exit status 1", false, true},
+		{"linked whisper.cpp output", EngineWhisperCpp, `/bin/ln -s "$4" "$7.json"`, "symlink", true, false},
+		{"linked whisperx output", EngineWhisperX, `/bin/ln -s "$1" "$last/audio.json"`, "symlink", true, false},
+		{"oversized whisper.cpp output", EngineWhisperCpp, `printf x | /bin/dd of="$7.json" bs=1 seek=67108864`, "exceeds", true, false},
 		{"transcript write", EngineWhisperX, "", "transcript.jsonl", false, true},
 		{"correction write", EngineWhisperX, "", "transcript.jsonl", true, true},
 	} {

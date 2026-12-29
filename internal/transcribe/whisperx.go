@@ -63,7 +63,7 @@ func runWhisperX(bin, wav string, opts Options) ([]segment, error) {
 	}
 
 	base := strings.TrimSuffix(filepath.Base(wav), filepath.Ext(wav))
-	raw, err := os.ReadFile(filepath.Join(tmp, base+".json"))
+	raw, err := readEngineOutput(filepath.Join(tmp, base+".json"))
 	if err != nil {
 		return nil, fmt.Errorf("whisperx output: %w", err)
 	}

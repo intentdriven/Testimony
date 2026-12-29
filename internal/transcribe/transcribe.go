@@ -48,6 +48,17 @@ type Options struct {
 	Log        io.Writer
 }
 
+// Engine JSON can include word-level metadata and a second copy of the
+// transcript. Leave headroom over the published JSONL file limit.
+func readEngineOutput(path string) ([]byte, error) {
+	const limit = 64 << 20
+	data, err := session.ReadFileNoFollow(path, limit)
+	if errors.Is(err, session.ErrFileTooLarge) {
+		return nil, fmt.Errorf("recognizer output exceeds %d MiB. Use a shorter recording", limit>>20)
+	}
+	return data, err
+}
+
 // segment is an engine-neutral transcription segment, times on the audio
 // clock (seconds from the start of the recording).
 type segment struct {
@@ -117,6 +128,12 @@ func run(ctx context.Context, opts Options, newOnly bool) (int, error) {
 	// Publication rechecks the destination if it changes during the run.
 	if _, err := session.CheckOutput(filepath.Join(opts.SessionDir, session.TranscriptFile)); err != nil {
 		return 0, fmt.Errorf("write transcript: %w", err)
+	}
+	if newOnly {
+		// The browser publishes a matching timeline in the same operation.
+		if _, err := session.CheckOutput(filepath.Join(opts.SessionDir, session.TimelineFile)); err != nil {
+			return 0, fmt.Errorf("write timeline: %w", err)
+		}
 	}
 
 	// An external recording's audio.wav is NOT captured at t0, and disk bytes
