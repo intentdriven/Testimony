@@ -1,0 +1,113 @@
+package webui_test
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/webui"
+)
+
+func TestOpenAndMergeExistingCLISession(t *testing.T) {
+	root := t.TempDir()
+	lock, err := session.Create(root, time.UnixMilli(2000), session.Manifest{App: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := lock.Name()
+	defer lock.Close()
+	if err := os.WriteFile(filepath.Join(dir, session.InteractionsFile), []byte(`{"t":3500,"kind":"click","text":"Save"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := webui.NewHandler(webui.Options{Root: root}, host)
+	path := "/api/sessions/" + filepath.Base(dir)
+	data := fetch[workspace](t, h, "GET", path, "")
+	if data.Merged {
+		t.Fatal("opening merged unfinished inputs")
+	}
+	if w := request(h, "POST", path+"/merge", ""); w.Code != http.StatusConflict {
+		t.Errorf("active recording: %d", w.Code)
+	}
+	lock.Close()
+	if w := request(h, "POST", path+"/merge", ""); w.Code != 200 {
+		t.Fatalf("merge: %d %s", w.Code, w.Body.String())
+	}
+	data = fetch[workspace](t, h, "GET", path, "")
+	if !data.Merged || len(data.Timeline) != 1 || data.Timeline[0].T != 1.5 {
+		t.Fatalf("timeline: %+v", data)
+	}
+	if w := request(h, "POST", path+"/merge", ""); w.Code != 409 {
+		t.Fatalf("replacing saved timeline: %d", w.Code)
+	}
+}
+
+func TestAnalysisRoundTrip(t *testing.T) {
+	h := webui.NewHandler(webui.Options{Root: t.TempDir()}, host)
+	path := create(t, h, `{"app":"Settings"}`, map[string]string{"transcript": `{"id":"utt-001","t0":0.5,"t1":1.5,"text":"Nothing happened."}`})
+	prompt := request(h, "GET", path+"/analysis", "")
+	if prompt.Code != 200 || !strings.Contains(prompt.Body.String(), "Nothing happened.") || !strings.Contains(prompt.Body.String(), "testimony-analysis/v1") || !strings.Contains(prompt.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("analysis request: %d %.140s", prompt.Code, prompt.Body.String())
+	}
+	if got := prompt.Header().Get("Content-Length"); got != strconv.Itoa(prompt.Body.Len()) {
+		t.Errorf("request size %q, want %d bytes", got, prompt.Body.Len())
+	}
+	const answer = `{"findings":[{"id":"F-001","t":0.5,"type":"bug","severity":3,"quote":"Nothing happened.","evidence":["utt-001"],"status":"confirmed"}]}`
+	invalid := strings.Replace(answer, "Nothing happened.", "Invented quotation.", 1)
+	if w := request(h, "POST", path+"/findings", invalid); w.Code != 422 {
+		t.Errorf("invented finding: %d", w.Code)
+	}
+	if w := request(h, "POST", path+"/findings", answer); w.Code != 200 {
+		t.Fatalf("ingest: %d %q", w.Code, w.Body.String())
+	}
+	data := fetch[workspace](t, h, "GET", path, "")
+	if len(data.Findings) != 1 || data.Findings[0].Status != "unverified" {
+		t.Errorf("status: %+v", data.Findings)
+	}
+	if w := request(h, "POST", path+"/findings", answer); w.Code != 409 {
+		t.Errorf("overwrite: %d", w.Code)
+	}
+}
+
+func TestBrowserFollowsTheAcceptedQuote(t *testing.T) {
+	root := t.TempDir()
+	h := webui.NewHandler(webui.Options{Root: root}, host)
+	path := create(t, h, `{"app":"Settings"}`, map[string]string{
+		"transcript": `{"id":"utt-\u200b001","t0":3,"text":"Save\tnow."}`,
+	})
+	dir := filepath.Join(root, filepath.Base(path))
+	saved := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	before := saved(session.TimelineFile)
+	const answer = `[{"id":"F-001","t":3,"type":"idea","severity":2,"quote":"Sa\u200bve now.","evidence":["utt-001\u200b"]}]`
+	if w := request(h, "POST", path+"/findings", answer); w.Code != 200 {
+		t.Fatalf("ingest: %d %q", w.Code, w.Body.String())
+	}
+	findings := saved(session.FindingsFile)
+	check := func(view workspace) {
+		t.Helper()
+		if len(view.Findings) != 1 || len(view.Findings[0].Evidence) != 1 ||
+			view.Findings[0].Evidence[0] != "utt-001" || view.Findings[0].Quote != "Save now." {
+			t.Errorf("finding cannot select the accepted quote: %+v", view.Findings)
+		}
+	}
+	view := fetch[workspace](t, h, "GET", path, "")
+	if len(view.Timeline) != 1 || view.Timeline[0].ID != "utt-001" || view.Timeline[0].Payload["text"] != "Save now." {
+		t.Errorf("browser speech differs from the analysis request: %+v", view.Timeline)
+	}
+	check(view)
+	check(fetch[workspace](t, h, "POST", path+"/review", `{"revision":"`+view.Revision+`","finding":"F-001","verdict":"confirmed"}`))
+	if before != saved(session.TimelineFile) || !strings.HasPrefix(saved(session.FindingsFile), findings) {
+		t.Fatal("display changed stored evidence")
+	}
+}

@@ -1,0 +1,79 @@
+package webui
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/intentdriven/Testimony/internal/session"
+)
+
+func TestReviewFileChangesBeforeSnapshot(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "review-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("reviewed"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := archiveFile{name: session.TestsFile, file: f, info: info}
+	// An editor that does not share the review lock changes the file
+	// between the inventory check and the end of report rendering.
+	if _, err := f.WriteAt([]byte("modified-longer"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if entry.pinPrefix() || entry.prefix != nil {
+		t.Fatal("accepted an already edited prefix as the original")
+	}
+}
+
+func TestExportInventoryChangesDuringPreparation(t *testing.T) {
+	// A non-cooperating editor can change a pathname even while Testimony
+	// holds the corresponding file descriptor and advisory lock.
+	for _, change := range []string{"add findings", "replace findings", "remove audio", "edit timeline"} {
+		t.Run(change, func(t *testing.T) {
+			dir := t.TempDir()
+			put := func(name, data string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(session.ManifestFile, `{"session":"example"}`)
+			put(session.TimelineFile, "")
+			put(session.AudioFile, "audio")
+			if change == "replace findings" {
+				put(session.FindingsFile, "")
+			}
+			var a sessionArchive
+			defer a.close()
+			if status := a.prepare(dir, "", false); status != http.StatusOK {
+				t.Fatalf("initial snapshot: %d", status)
+			}
+			switch change {
+			case "add findings", "replace findings":
+				put("new", `{"id":"F-001","quote":"New finding","type":"bug","severity":2,"t":2}`)
+				if err := os.Rename(filepath.Join(dir, "new"), filepath.Join(dir, session.FindingsFile)); err != nil {
+					t.Fatal(err)
+				}
+			case "remove audio":
+				if err := os.Rename(filepath.Join(dir, session.AudioFile), filepath.Join(dir, "backup")); err != nil {
+					t.Fatal(err)
+				}
+			case "edit timeline":
+				put(session.TimelineFile, "\n")
+			}
+			for _, stream := range []bool{false, true} {
+				if status := a.prepareDownload(dir, stream); status != http.StatusConflict {
+					t.Errorf("stream=%v, expected a conflict before sending the report, got %d", stream, status)
+				}
+			}
+		})
+	}
+}

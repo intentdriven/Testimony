@@ -1,0 +1,53 @@
+package webui
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
+)
+
+func (l *library) merge(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
+	if !session.HasFile(dir, session.TranscriptFile) && !session.HasFile(dir, session.InteractionsFile) {
+		http.Error(w, "No transcript or interactions to merge.", 400)
+		return
+	}
+	if _, _, err := timeline.MergeNew(dir); err != nil {
+		http.Error(w, "Could not build a new timeline. Check the files and refresh when recording is finished.", 409)
+		return
+	}
+	sendJSON(w, map[string]bool{"merged": true})
+}
+
+func (l *library) analysis(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
+	request, err := analyze.EmitRequest(dir)
+	if err != nil {
+		http.Error(w, "Cannot prepare an analysis request. Check the timeline.", 422)
+		return
+	}
+	sendDocument(w, "text/plain", "analysis-request.md", request)
+}
+
+func (l *library) ingest(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
+	// Accept the answer only. No model is contacted and no claim about the
+	// answer's origin is inferred from the fact that it came from a local file.
+	provenance, err := analyze.NewProvenance("", "", time.Now().Format(time.DateOnly))
+	if err != nil {
+		http.Error(w, "Cannot prepare the analysis record.", 500)
+		return
+	}
+	rows, err := analyze.IngestNew(dir, http.MaxBytesReader(w, r.Body, session.MaxAnswerBytes), provenance)
+	if errors.Is(err, os.ErrExist) {
+		http.Error(w, "This session already has findings. Refresh to review them.", 409)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Cannot import these findings. Check the answer JSON, quotes and evidence IDs against the analysis request.", 422)
+		return
+	}
+	sendJSON(w, reviewState(rows, nil))
+}

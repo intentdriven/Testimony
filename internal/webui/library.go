@@ -1,0 +1,286 @@
+package webui
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/report"
+	"github.com/intentdriven/Testimony/internal/review"
+	"github.com/intentdriven/Testimony/internal/sample"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/transcribe"
+)
+
+type summary struct {
+	ID          string `json:"id"`
+	App         string `json:"app"`
+	Participant string `json:"participant"`
+	Start       int64  `json:"t0_epoch_ms"`
+}
+
+func (l *library) list(w http.ResponseWriter, r *http.Request) {
+	dirs, err := os.ReadDir(l.opts.Root)
+	if err != nil {
+		http.Error(w, "Cannot read the session library. Check the directory permissions.", 500)
+		return
+	}
+	items := make([]summary, 0, len(dirs))
+	skipped := 0
+	for _, d := range dirs {
+		if !d.IsDir() || !visibleID(d.Name()) {
+			continue
+		}
+		m, err := session.LoadManifest(filepath.Join(l.opts.Root, d.Name()))
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				skipped++
+			}
+			continue
+		}
+		if m.Session == "" {
+			continue
+		}
+		items = append(items, summary{d.Name(), m.App, m.Participant, m.T0EpochMS})
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].Start > items[j].Start })
+	sendJSON(w, map[string]any{"sessions": items, "unreadable": skipped, "speech": l.speechState()})
+}
+
+func (l *library) sample(w http.ResponseWriter, r *http.Request) {
+	result, err := sample.Create(l.opts.Root)
+	if err != nil {
+		http.Error(w, "Could not create a sample. Check available space and directory permissions.", 500)
+		return
+	}
+	sendJSON(w, map[string]string{"id": filepath.Base(result.Dir)})
+}
+
+// Only direct child directories are sessions. Never use the manifest's
+// self-reported name as a path.
+func visibleID(id string) bool {
+	return id != "" && !strings.HasPrefix(id, ".") && !strings.ContainsAny(id, "/\\\x00") && utf8.ValidString(id)
+}
+
+type sessionHandler func(http.ResponseWriter, *http.Request, string, session.Manifest)
+
+func (l *library) withSession(next sessionHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if !visibleID(id) {
+			http.NotFound(w, r)
+			return
+		}
+		dir := filepath.Join(l.opts.Root, id)
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		m, err := session.LoadManifest(dir)
+		if err != nil || m.Session == "" {
+			http.Error(w, "Cannot open this session. Check its manifest.", 404)
+			return
+		}
+		next(w, r, dir, m)
+	}
+}
+
+type finding struct {
+	analyze.Finding
+	Of string `json:"of,omitempty"`
+	At string `json:"at,omitempty"`
+}
+
+type detail struct {
+	findingState
+	Transcript    bool             `json:"transcript"`
+	Interactions  bool             `json:"interactions"`
+	Audio         bool             `json:"audio"`
+	Video         bool             `json:"video"`
+	CanTranscribe bool             `json:"canTranscribe"`
+	Offset        float64          `json:"offset"`
+	AudioError    string           `json:"audioError,omitempty"`
+	ID            string           `json:"id"`
+	Manifest      session.Manifest `json:"manifest"`
+	Merged        bool             `json:"merged"`
+	Timeline      []timeline.Entry `json:"timeline"`
+}
+
+type findingState struct {
+	Findings []finding `json:"findings"`
+	Revision string    `json:"revision"`
+}
+
+func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
+	data := detail{ID: filepath.Base(dir), Manifest: m, Timeline: []timeline.Entry{}}
+	if video, _ := openVideo(dir); video != nil {
+		data.Video = true
+		video.Close()
+	}
+	if info, err := os.Lstat(filepath.Join(dir, session.AudioFile)); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		if offset, err := transcribe.AudioOffset(dir); err == nil {
+			data.Audio = true
+			data.Offset = offset
+		} else {
+			data.AudioError = "Check audio.offset.json before playing the recording."
+		}
+	}
+	data.Transcript = session.HasFile(dir, session.TranscriptFile)
+	data.Interactions = session.HasFile(dir, session.InteractionsFile)
+	hasSpeech := false
+	entries, err := analyze.LoadTimeline(dir)
+	if err == nil {
+		data.Merged = true
+		for i := range entries {
+			// Match the visible IDs and speech used to validate quotes.
+			e := &entries[i]
+			e.ID = session.SafeText(e.ID)
+			if e.Payload == nil {
+				e.Payload = map[string]any{}
+			}
+			if e.Src == "speech" {
+				// Use the exact inclusive report bounds without duplicating
+				// event payloads for every overlapping utterance.
+				lo, hi := timeline.WindowBounds(e.T, timeline.SpeechEnd(*e), report.DefaultWindow)
+				e.Payload["window"] = [2]float64{lo, hi}
+				hasSpeech = true
+				// The player uses utterance spans. Leave word alignments in
+				// the saved timeline and the separate analysis request.
+				delete(e.Payload, "words")
+				if text, ok := e.Payload["text"].(string); ok {
+					if visible := session.SafeText(text); visible != text {
+						e.Payload["text"] = visible
+					}
+				}
+			} else {
+				if data.Video {
+					lo, hi := timeline.WindowBounds(e.T, e.T, report.DefaultWindow)
+					e.Payload["window"] = [2]float64{lo, hi}
+				}
+				if e.Payload["kind"] == timeline.TerminalOutputKind {
+					// Retain terminal line boundaries while removing control
+					// characters that could reorder or obscure visible text.
+					if _, ok := e.Payload["text"].(string); ok {
+						e.Payload["text"] = session.SafeTextLines(e.DisplayText())
+					}
+				}
+			}
+		}
+		if entries != nil {
+			data.Timeline = entries
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		http.Error(w, "Cannot read timeline.jsonl. Check the file before merging again.", 422)
+		return
+	}
+	_, fs, vs, err := analyze.Load(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		http.Error(w, "Cannot read findings.jsonl. Check the file before reviewing.", 422)
+		return
+	}
+	// A CLI merge may produce an empty timeline before any transcript
+	// exists. NewTranscript checks the exact inputs again under lock.
+	data.CanTranscribe = data.Audio && !data.Transcript && !hasSpeech &&
+		(len(data.Timeline) == 0 || data.Interactions) && errors.Is(err, os.ErrNotExist)
+	data.findingState = reviewState(fs, vs)
+	sendJSON(w, data)
+}
+
+func reviewState(fs []analyze.Finding, vs []analyze.Verdict) findingState {
+	data := findingState{Findings: make([]finding, 0, len(fs)), Revision: review.Revision(fs, vs)}
+	statuses := analyze.EffectiveStatus(fs, vs)
+	for _, f := range fs {
+		status := statuses[f.ID]
+		f.Status = status.Value
+		// Project only the displayed values. The revision represents the
+		// original records, including the spelling of each evidence ID.
+		f.Quote = session.SafeText(f.Quote)
+		f.Evidence = slices.Clone(f.Evidence)
+		for i, id := range f.Evidence {
+			f.Evidence[i] = session.SafeText(id)
+		}
+		data.Findings = append(data.Findings, finding{f, status.Of, status.At})
+	}
+	return data
+}
+
+func (l *library) export(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
+	choice := r.URL.RawQuery
+	if choice != "" && choice != "recording=1" && choice != "timeline=1" {
+		http.Error(w, "Invalid report choice.", http.StatusBadRequest)
+		return
+	}
+	md, recordingOnly, err := report.RenderExport(dir)
+	if err != nil {
+		http.Error(w, "Cannot render the report. Check the session timeline and findings.", 422)
+		return
+	}
+	// Match the document we rendered to the choice in the open dialog.
+	// The timeline might appear or disappear while the operator decides.
+	if choice == "recording=1" && !recordingOnly || choice == "timeline=1" && recordingOnly {
+		exportError(w, http.StatusConflict)
+		return
+	}
+	sendDocument(w, "text/markdown", exportBase(dir, m)+"-report.md", md)
+}
+
+type reviewDecision struct{ Revision, Finding, Verdict string }
+
+func (l *library) review(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
+	var decision reviewDecision
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&decision) != nil || dec.Decode(new(any)) != io.EOF || decision.Revision == "" || !analyze.IsFindingID(decision.Finding) {
+		http.Error(w, "Choose a finding and a verdict.", 400)
+		return
+	}
+	state, status, message := saveReview(dir, decision)
+	if status != http.StatusOK {
+		http.Error(w, message, status)
+		return
+	}
+	sendJSON(w, state)
+}
+
+// The append lock belongs to the session's findings file. A slow decision
+// in one study must not hold up reviews of unrelated sessions.
+func saveReview(dir string, decision reviewDecision) (findingState, int, string) {
+	fs, vs, err := analyze.LoadFindings(dir)
+	const stale = "The findings changed. Refresh the session and check the evidence again."
+	if err != nil || decision.Revision != review.Revision(fs, vs) {
+		return findingState{}, http.StatusConflict, stale
+	}
+	rec, err := review.RecordAtRevision(review.Options{
+		Dir: dir, Finding: decision.Finding, Verdict: decision.Verdict,
+		Today: time.Now().Format(time.DateOnly),
+	}, fs, decision.Revision)
+	if errors.Is(err, review.ErrStaleReview) {
+		return findingState{}, http.StatusConflict, stale
+	}
+	if err != nil {
+		return findingState{}, http.StatusBadRequest, "Could not save this verdict. Check the finding, duplicate target and write permissions."
+	}
+	return reviewState(fs, append(vs, rec)), http.StatusOK, ""
+}
+
+func (l *library) audio(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
+	f, err := session.OpenFileNoFollowRead(filepath.Join(dir, session.AudioFile))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "audio/wav")
+	http.ServeContent(w, r, session.AudioFile, time.Time{}, f)
+}

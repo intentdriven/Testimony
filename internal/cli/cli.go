@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -22,127 +23,156 @@ import (
 	"github.com/intentdriven/Testimony/internal/session"
 	"github.com/intentdriven/Testimony/internal/timeline"
 	"github.com/intentdriven/Testimony/internal/transcribe"
+	"github.com/intentdriven/Testimony/internal/webui"
 )
 
 // Version is stamped by the release process; "dev" otherwise.
 var Version = "dev"
 
-const usage = `testimony — usability evidence, on the record
-
-Usage:
-  testimony record      [-out ~/Testimony/sessions] [-app NAME] [-participant P1] [-task ...]   managed capture: session dir + manifest, start recorders, run until Ctrl+C
-                        [-commit HASH] [-video|-no-video] [-demo [-addr :8737]]
-  testimony demo        [-addr :8737] [-out ~/Testimony/sessions]   serve the instrumented demo app, capture a session
-  testimony transcribe  [-session DIR] [-audio FILE]    transcribe a voice recording into transcript.jsonl (reuses the session's audio.wav when -audio is omitted)
-                        [-engine auto|whisperx|whispercpp] [-model large-v3-turbo] [-language en] [-offset SECONDS]
-                        [-device auto|cpu|cuda] [-compute_type auto|int8|float16|…] [-vad auto|silero|pyannote]   (whisperx only)
-  testimony import      [-session DIR] [-cast FILE]     import an asciinema recording's output into interactions.jsonl (reuses the session's terminal.cast when -cast is omitted)
-                        [-offset SECONDS]
-  testimony merge       [-session DIR]                  merge transcript + interactions into timeline.jsonl
-  testimony report      [-session DIR] [-window 2.5]    render timeline.jsonl as a Markdown report
-  testimony analyze     [-session DIR] [-out FILE]      emit the analysis request (rubric + timeline) on stdout or to FILE
-  testimony analyze     [-session DIR] -ingest FILE     validate answer JSON (FILE or "-") → findings.jsonl (all findings unverified)
-                        [-backend local|cloud] [-model NAME]   record what answered the request, beside the findings
-  testimony draft-tests [-session DIR] [-window 10] [-out FILE]   emit the regression-test drafting request (rubric + confirmed findings + event windows)
-  testimony draft-tests [-session DIR] -ingest FILE     validate answer JSON (FILE or "-") → tests.jsonl (all drafts proposed)
-  testimony draft-tests [-session DIR] -render [-out FILE]        render the accepted drafts as Markdown test cases
-  testimony map         [-session DIR] -repo DIR [-window 10] [-out FILE]   emit the code-mapping request (rubric + confirmed anchored findings + event windows + repository path)
-  testimony map         [-session DIR] -repo DIR -ingest FILE     validate answer JSON (FILE or "-") → refs.jsonl (all references proposed; paths and lines checked against -repo)
-  testimony map         [-session DIR] -render [-out FILE]        render an issue draft per mapped finding as Markdown
-  testimony review      [-session DIR] [-kind findings|tests|refs]   interactively record verdicts on unverified findings, decisions on proposed test drafts, or decisions on proposed code references (stdin must be a character device)
-  testimony review      [-session DIR] -finding F-NNN -verdict confirmed|rejected|duplicate-of-F-NNN
-  testimony review      [-session DIR] -kind tests -test T-NNN -decision accepted|rejected
-  testimony review      [-session DIR] -kind tests -test T-NNN -decision edited -edit FILE
-  testimony review      [-session DIR] -kind refs [-repo DIR]   interactively decide proposed code references, showing the source around each when -repo is given
-  testimony review      [-session DIR] -kind refs -ref R-NNN -decision accepted|rejected
-  testimony version
-  testimony help
-
-A session directory is described in docs/reference/session-directory.md.
-Omitting -session on transcribe, import, merge, report, analyze, draft-tests,
-map, or review uses the current directory when it holds a Testimony session
-manifest.json (one with a session field), and names the inferred session on
-stderr.
-record and demo create a new session under ~/Testimony/sessions unless -out
-names another root, so a session lands in the same place whatever directory the
-command was run from.
-`
-
 // Run executes the CLI and returns a process exit code.
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, usage)
+		if interactive() {
+			return outputView(true, false).open()
+		}
+		fmt.Fprint(os.Stderr, terminalView{}.help())
 		return 2
 	}
 	cmd, rest := args[0], args[1:]
+	topic := cmd == "help" && len(rest) > 0
+	if topic {
+		cmd, rest = rest[0], rest[1:]
+	}
+	// Only a noun immediately after a verb can select a command. Leave
+	// flag values (even ones like "-out tests") to the flag package.
+	if len(rest) > 0 {
+		switch cmd + " " + rest[0] {
+		case "record clicks", "draft tests", "map code", "review findings", "review tests", "review refs":
+			cmd, rest = cmd+" "+rest[0], rest[1:]
+		}
+	}
+	if topic && len(rest) > 0 {
+		return usageErr(fmt.Errorf("help: unexpected argument %q (use testimony COMMAND --help)", rest[0]))
+	}
+	// All help spellings for a named queue show only that queue's flags.
+	if len(rest) == 1 && (rest[0] == "--help" ||
+		strings.HasPrefix(cmd, "review ") && (rest[0] == "-h" || rest[0] == "-help")) {
+		topic, rest = true, nil
+	}
+	if topic && cmd == "draft" {
+		cmd = "draft tests"
+	}
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	// Help uses the command's own flag definitions and returns before
+	// session inference, input validation, or any operational work.
+	parse := func() (int, bool) {
+		if topic {
+			var text strings.Builder
+			if cmd == "review" {
+				text.WriteString("Usage: testimony review [findings|tests|refs] [flags]\n\n")
+			} else {
+				fmt.Fprintf(&text, "Usage: testimony %s [flags]\n\n", cmd)
+			}
+			fs.SetOutput(&text)
+			fs.PrintDefaults()
+			if fs.Lookup("session") != nil {
+				text.WriteString("\nOmit -session when working in a Testimony session directory.\n")
+			}
+			return writeDocument("", text.String()), true
+		}
+		return parseFlags(fs, rest)
+	}
 
 	switch cmd {
-	case "demo":
-		fs := flag.NewFlagSet("demo", flag.ExitOnError)
+	case "status":
+		dir := fs.String("session", "", "session directory to inspect without changing it")
+		noColor := fs.Bool("no-color", false, "show plain text without terminal colors")
+		if code, done := parse(); done {
+			return code
+		}
+		sess, code := resolveSession(fs, *dir)
+		if code != 0 {
+			return code
+		}
+		return outputView(terminal(os.Stdout), *noColor).showStatus(sess)
+	case "open", "ui":
+		root, rootErr := defaultSessionRoot()
+		out := fs.String("out", root, "root directory for the session library")
+		noOpen := fs.Bool("no-open", false, "print the local URL without opening a browser")
+		model := fs.String("model", "large-v3-turbo", "installed whisper.cpp model name or ggml file path")
+		language := fs.String("language", "en", "spoken language code for local transcription")
+		if code, done := parse(); done {
+			return code
+		}
+		if err := checkSessionRoot(fs, *out, rootErr); err != nil {
+			return usageErr(err)
+		}
+		if strings.TrimSpace(*model) == "" || strings.TrimSpace(*language) == "" {
+			return usageErr(fmt.Errorf("%s: -model and -language must not be empty", fs.Name()))
+		}
+		opts := webui.Options{Root: *out, NoOpen: *noOpen, Model: *model, Language: *language}
+		if err := webui.Run(opts, outputView(terminal(os.Stdout), false).uiBanner); err != nil {
+			return fail(fmt.Errorf("%s: %w", fs.Name(), err))
+		}
+		return 0
+
+	case "sample":
+		root, rootErr := defaultSessionRoot()
+		out := fs.String("out", root, "root directory for a new offline sample session")
+		if code, done := parse(); done {
+			return code
+		}
+		if err := checkSessionRoot(fs, *out, rootErr); err != nil {
+			return usageErr(err)
+		}
+		summary, err := createSample(*out)
+		if err != nil {
+			return fail(err)
+		}
+		return announceSaved(summary)
+
+	case "record clicks", "demo":
 		addr := fs.String("addr", ":8737", "listen address")
 		root, rootErr := defaultSessionRoot()
 		out := fs.String("out", root, "root directory for new session folders")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
+		if code, done := parse(); done {
+			return code
+		}
+		if err := checkSessionRoot(fs, *out, rootErr); err != nil {
 			return usageErr(err)
-		}
-		outSet := false
-		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "out" {
-				outSet = true
-			}
-		})
-		// The default root is the only thing a home directory is needed for, so
-		// an unresolvable one is refused here and nowhere else: an explicit -out
-		// runs exactly as it always has.
-		if !outSet && rootErr != nil {
-			return usageErr(fmt.Errorf("demo: %w", unresolvedRootErr(rootErr)))
-		}
-		// An empty -out is a wrong invocation (an unset shell variable spliced
-		// into the flag, say), not a valid root: every other validated flag on
-		// this path exits 2 naming itself, but an empty -out previously reached
-		// os.MkdirAll unvalidated and surfaced as a bare "mkdir : no such file
-		// or directory" at exit 1, naming no flag at all.
-		if *out == "" {
-			return usageErr(fmt.Errorf("demo: -out must not be empty"))
 		}
 		// Refuse a malformed address here, where wrong invocations exit 2 —
 		// reported from Serve it took the runtime status, after Run had already
 		// created a session directory for a server that could never bind.
 		if err := demo.CheckAddr(*addr); err != nil {
-			return usageErr(fmt.Errorf("demo: %w", err))
+			return usageErr(fmt.Errorf("%s: %w", fs.Name(), err))
 		}
-		if err := demo.Run(*addr, *out, "testimony"); err != nil {
+		if err := demo.Run(*addr, *out, followUpCommand(false)); err != nil {
 			return fail(err)
 		}
 		return 0
 
 	case "merge":
-		fs := flag.NewFlagSet("merge", flag.ExitOnError)
 		dir := fs.String("session", "", "session directory")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
-			return usageErr(err)
+		if code, done := parse(); done {
+			return code
 		}
-		sess, err := resolveSession(fs, *dir)
-		if err != nil {
-			return usageErr(err)
+		sess, code := resolveSession(fs, *dir)
+		if code != 0 {
+			return code
 		}
 		speech, events, err := timeline.Merge(sess)
 		if err != nil {
 			return fail(err)
 		}
-		fmt.Printf("merged %d utterances + %d events → %s\n",
-			speech, events, filepath.Join(sess, session.TimelineFile))
-		return 0
+		return announceSaved(fmt.Sprintf("merged %d utterances + %d events → %s\n",
+			speech, events, session.SafeText(filepath.Join(sess, session.TimelineFile))))
 
 	case "report":
-		fs := flag.NewFlagSet("report", flag.ExitOnError)
 		dir := fs.String("session", "", "session directory")
-		window := fs.Float64("window", 2.5, "utterance↔event join window, seconds")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
-			return usageErr(err)
+		window := fs.Float64("window", report.DefaultWindow, "utterance↔event join window, seconds")
+		if code, done := parse(); done {
+			return code
 		}
 		// A non-finite window is not a join window at all, and Render has no way to
 		// notice: every comparison against NaN is false, so a NaN window silently
@@ -157,23 +187,17 @@ func Run(args []string) int {
 		// Resolved last of the invocation checks: an inferred session is announced
 		// on stderr, and a run that is about to be refused for some other flag must
 		// not first announce a session it never used.
-		sess, err := resolveSession(fs, *dir)
-		if err != nil {
-			return usageErr(err)
+		sess, code := resolveSession(fs, *dir)
+		if code != 0 {
+			return code
 		}
 		md, err := report.Render(sess, *window)
 		if err != nil {
 			return fail(err)
 		}
-		out := filepath.Join(sess, session.ReportFile)
-		if err := session.WriteFileNoFollow(out, []byte(md), 0o644); err != nil {
-			return fail(err)
-		}
-		fmt.Printf("wrote %s\n", out)
-		return 0
+		return writeDocument(filepath.Join(sess, session.ReportFile), md)
 
 	case "record":
-		fs := flag.NewFlagSet("record", flag.ExitOnError)
 		root, rootErr := defaultSessionRoot()
 		out := fs.String("out", root, "root directory for new session folders")
 		app := fs.String("app", "", "application under test")
@@ -185,25 +209,20 @@ func Run(args []string) int {
 		noVideo := fs.Bool("no-video", false, "explicitly disable screen capture (the default)")
 		demoFlag := fs.Bool("demo", false, "also serve the instrumented demo app into the session")
 		addr := fs.String("addr", ":8737", "demo server listen address (with -demo)")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
+		if code, done := parse(); done {
+			return code
+		}
+		if err := checkSessionRoot(fs, *out, rootErr); err != nil {
 			return usageErr(err)
 		}
-		outSet := false
+		addrSet := false
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "out" {
-				outSet = true
+			if f.Name == "addr" {
+				addrSet = true
 			}
 		})
-		// See demo's identical check above.
-		if !outSet && rootErr != nil {
-			return usageErr(fmt.Errorf("record: %w", unresolvedRootErr(rootErr)))
-		}
-		// See demo's identical check above: an empty -out is a wrong invocation,
-		// not a valid root, and must exit 2 naming the flag rather than surface
-		// os.MkdirAll's bare "mkdir : no such file or directory" at exit 1.
-		if *out == "" {
-			return usageErr(fmt.Errorf("record: -out must not be empty"))
+		if addrSet && !*demoFlag {
+			return usageErr(fmt.Errorf("record: -addr requires -demo"))
 		}
 		if *demoFlag {
 			if err := demo.CheckAddr(*addr); err != nil {
@@ -211,6 +230,7 @@ func Run(args []string) int {
 			}
 		}
 		if err := record.Run(record.Options{
+			Command:     followUpCommand(false),
 			Out:         *out,
 			App:         *app,
 			Participant: *participant,
@@ -226,7 +246,6 @@ func Run(args []string) int {
 		return 0
 
 	case "transcribe":
-		fs := flag.NewFlagSet("transcribe", flag.ExitOnError)
 		dir := fs.String("session", "", "session directory")
 		audio := fs.String("audio", "", "voice recording (.m4a, .mov, or .wav); omit to reuse the session's audio.wav")
 		engine := fs.String("engine", "auto", "ASR engine: auto, whisperx, or whispercpp")
@@ -236,9 +255,8 @@ func Run(args []string) int {
 		compute := fs.String("compute_type", "auto", "(whisperx) compute type: auto, int8, float16, ...")
 		vad := fs.String("vad", "auto", "(whisperx) VAD method: auto, silero, or pyannote (auto picks silero; pyannote trips newer torch's weights_only load)")
 		offset := fs.Float64("offset", 0, "audio→session clock offset in seconds (default: derived from the recording's creation time)")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
-			return usageErr(err)
+		if code, done := parse(); done {
+			return code
 		}
 		audioSet := false
 		fs.Visit(func(f *flag.Flag) {
@@ -301,6 +319,15 @@ func Run(args []string) int {
 		// An unknown engine name is a wrong invocation (exit 2) — reported from
 		// detectEngine it took the runtime status a script could not tell from a
 		// genuinely missing engine binary.
+		if strings.TrimSpace(*model) == "" {
+			return usageErr(fmt.Errorf("transcribe: -model must not be empty"))
+		}
+		if strings.TrimSpace(*language) == "" {
+			return usageErr(fmt.Errorf("transcribe: -language must not be empty"))
+		}
+		if strings.TrimSpace(*compute) == "" {
+			return usageErr(fmt.Errorf("transcribe: -compute_type must not be empty"))
+		}
 		if err := transcribe.CheckEngine(*engine); err != nil {
 			return usageErr(fmt.Errorf("transcribe: %w", err))
 		}
@@ -333,9 +360,9 @@ func Run(args []string) int {
 		}
 		// Resolved last of the invocation checks (see report above): a run refused
 		// for another flag must not first announce an inferred session.
-		sess, err := resolveSession(fs, *dir)
-		if err != nil {
-			return usageErr(err)
+		sess, code := resolveSession(fs, *dir)
+		if code != 0 {
+			return code
 		}
 		n, err := transcribe.Run(transcribe.Options{
 			SessionDir: sess,
@@ -353,17 +380,14 @@ func Run(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		fmt.Printf("transcribed %d utterances → %s\n", n, filepath.Join(sess, session.TranscriptFile))
-		return 0
+		return announceSaved(fmt.Sprintf("transcribed %d utterances → %s\n", n, session.SafeText(filepath.Join(sess, session.TranscriptFile))))
 
 	case "import":
-		fs := flag.NewFlagSet("import", flag.ExitOnError)
 		dir := fs.String("session", "", "session directory")
-		castFile := fs.String("cast", "", "asciicast file (v2 or v3); omit to reuse the session's terminal.cast")
+		castFile := fs.String("cast", "", "asciinema recording (v2 or v3), omit to reuse the session's terminal.cast")
 		offset := fs.Float64("offset", 0, "cast→session clock offset in seconds (default: derived from the cast header's timestamp)")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
-			return usageErr(err)
+		if code, done := parse(); done {
+			return code
 		}
 		castSet, offsetSet := false, false
 		fs.Visit(func(f *flag.Flag) {
@@ -403,9 +427,9 @@ func Run(args []string) int {
 		// command: import is one of them, so -session obeys the one shared rule
 		// rather than a required-flag refusal of its own, and a run refused for
 		// another flag announces no session it never used.
-		sess, err := resolveSession(fs, *dir)
-		if err != nil {
-			return usageErr(err)
+		sess, code := resolveSession(fs, *dir)
+		if code != 0 {
+			return code
 		}
 		// The offset provenance line, the dropped-event counts, and the replaced-record
 		// count go to stderr, beside resolveSession's own inference line, so stdout
@@ -420,19 +444,16 @@ func Run(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		fmt.Printf("imported %d records → %s\n", n, filepath.Join(sess, session.InteractionsFile))
-		return 0
+		return announceSaved(fmt.Sprintf("imported %d records → %s\n", n, session.SafeText(filepath.Join(sess, session.InteractionsFile))))
 
 	case "analyze":
-		fs := flag.NewFlagSet("analyze", flag.ExitOnError)
 		dir := fs.String("session", "", "session directory")
 		out := fs.String("out", "", "write the emitted request to FILE instead of stdout")
 		ingest := fs.String("ingest", "", "validate answer JSON at FILE (or \"-\" for stdin) into findings.jsonl")
 		backend := fs.String("backend", "", "ingest mode: record which backend answered the request: local | cloud")
 		model := fs.String("model", "", "ingest mode: record the model that answered the request (free text)")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
-			return usageErr(err)
+		if code, done := parse(); done {
+			return code
 		}
 		outSet, ingestSet := false, false
 		backendSet, modelSet := false, false
@@ -495,9 +516,9 @@ func Run(args []string) int {
 		}
 		// Resolved last of the invocation checks (see report above): a run refused
 		// for another flag must not first announce an inferred session.
-		sess, err := resolveSession(fs, *dir)
-		if err != nil {
-			return usageErr(err)
+		sess, code := resolveOutputSession(fs, *dir, *out, false)
+		if code != 0 {
+			return code
 		}
 		if *ingest != "" {
 			// An implicit choice must at least be visible in the output of the run
@@ -530,39 +551,23 @@ func Run(args []string) int {
 			if err != nil {
 				return fail(err)
 			}
-			fmt.Printf("validated %d findings → %s (all unverified; %s)\n",
-				len(findings), filepath.Join(sess, session.FindingsFile), describeProvenance(prov))
-			return 0
+			return announceSaved(fmt.Sprintf("validated %d findings → %s (all unverified; %s)\n",
+				len(findings), session.SafeText(filepath.Join(sess, session.FindingsFile)), describeProvenance(prov)))
 		}
 		prompt, err := analyze.EmitRequest(sess)
 		if err != nil {
 			return fail(err)
 		}
-		if *out != "" {
-			// Write through the no-follow guard, matching the report.md write above and
-			// every other session-surface write: the operator naturally directs -out at
-			// a path beside the session (e.g. sessions/x/request.md), and a received
-			// session can ship a symlink there that plain os.WriteFile would follow,
-			// truncating an arbitrary operator-writable file outside the session.
-			if err := session.WriteFileNoFollow(*out, []byte(prompt), 0o644); err != nil {
-				return fail(err)
-			}
-			fmt.Printf("wrote %s\n", *out)
-			return 0
-		}
-		fmt.Print(prompt)
-		return 0
+		return writeDocument(*out, prompt)
 
-	case "draft-tests":
-		fs := flag.NewFlagSet("draft-tests", flag.ExitOnError)
+	case "draft tests", "draft-tests":
 		dir := fs.String("session", "", "session directory")
 		window := fs.Float64("window", 10, "emit mode: event-window half-width around a finding's evidence, seconds")
 		out := fs.String("out", "", "emit/render mode: write to FILE instead of stdout")
 		ingest := fs.String("ingest", "", "validate answer JSON at FILE (or \"-\" for stdin) into tests.jsonl")
 		render := fs.Bool("render", false, "render the accepted drafts as Markdown test cases")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
-			return usageErr(err)
+		if code, done := parse(); done {
+			return code
 		}
 		outSet, ingestSet, windowSet := false, false, false
 		fs.Visit(func(f *flag.Flag) {
@@ -581,10 +586,10 @@ func Run(args []string) int {
 		// mode check below into emit at exit 0 (the answer is never validated), and
 		// an empty -out falls through to stdout at exit 0 instead of writing a file.
 		if ingestSet && *ingest == "" {
-			return usageErr(fmt.Errorf("draft-tests: -ingest must not be empty"))
+			return usageErr(fmt.Errorf("%s: -ingest must not be empty", fs.Name()))
 		}
 		if outSet && *out == "" {
-			return usageErr(fmt.Errorf("draft-tests: -out must not be empty"))
+			return usageErr(fmt.Errorf("%s: -out must not be empty", fs.Name()))
 		}
 		// draft-tests runs in exactly one mode, extending analyze's emit-or-ingest
 		// rule by one: emit (neither), ingest (-ingest), or render (-render).
@@ -593,10 +598,10 @@ func Run(args []string) int {
 		// of the two modes and must be told which they cannot have.
 		if *ingest != "" {
 			if *out != "" {
-				return usageErr(fmt.Errorf("draft-tests: -out and -ingest cannot be combined"))
+				return usageErr(fmt.Errorf("%s: -out and -ingest cannot be combined", fs.Name()))
 			}
 			if *render {
-				return usageErr(fmt.Errorf("draft-tests: -render and -ingest cannot be combined"))
+				return usageErr(fmt.Errorf("%s: -render and -ingest cannot be combined", fs.Name()))
 			}
 		}
 		// -window sizes the event window emit puts in the request; ingest validates
@@ -605,7 +610,7 @@ func Run(args []string) int {
 		// meant to widen the window believe they had — refusing names the mode they
 		// are actually in, the same class as the -out/-ingest combination above.
 		if windowSet && (*ingest != "" || *render) {
-			return usageErr(fmt.Errorf("draft-tests: -window applies to the emit mode only"))
+			return usageErr(fmt.Errorf("%s: -window applies to the emit mode only", fs.Name()))
 		}
 		// A non-finite window is not a window at all, and Window has no way to
 		// notice: every comparison against NaN is false, so a NaN window emits an
@@ -616,13 +621,13 @@ func Run(args []string) int {
 		// narrows the window), so only finiteness is required — the report -window
 		// precedent.
 		if math.IsNaN(*window) || math.IsInf(*window, 0) {
-			return usageErr(fmt.Errorf("draft-tests: -window must be a finite number of seconds, got %v", *window))
+			return usageErr(fmt.Errorf("%s: -window must be a finite number of seconds, got %v", fs.Name(), *window))
 		}
 		// Resolved last of the invocation checks (see report above): a run refused
 		// for another flag must not first announce an inferred session.
-		sess, err := resolveSession(fs, *dir)
-		if err != nil {
-			return usageErr(err)
+		sess, code := resolveOutputSession(fs, *dir, *out, false)
+		if code != 0 {
+			return code
 		}
 		if *ingest != "" {
 			in := os.Stdin
@@ -645,11 +650,11 @@ func Run(args []string) int {
 			if err != nil {
 				return fail(err)
 			}
-			fmt.Printf("validated %d test drafts → %s (all proposed)\n",
-				len(drafts), filepath.Join(sess, session.TestsFile))
-			return 0
+			return announceSaved(fmt.Sprintf("validated %d test drafts → %s (all proposed)\n",
+				len(drafts), session.SafeText(filepath.Join(sess, session.TestsFile))))
 		}
 		var doc string
+		var err error
 		if *render {
 			doc, err = drafttests.Render(sess)
 		} else {
@@ -658,31 +663,17 @@ func Run(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		if *out != "" {
-			// Write through the no-follow guard, matching analyze -out: the operator
-			// naturally directs -out at a path beside the session, and a received
-			// session can ship a symlink there that plain os.WriteFile would follow,
-			// truncating an arbitrary operator-writable file outside the session.
-			if err := session.WriteFileNoFollow(*out, []byte(doc), 0o644); err != nil {
-				return fail(err)
-			}
-			fmt.Printf("wrote %s\n", *out)
-			return 0
-		}
-		fmt.Print(doc)
-		return 0
+		return writeDocument(*out, doc)
 
-	case "map":
-		fs := flag.NewFlagSet("map", flag.ExitOnError)
+	case "map code", "map":
 		dir := fs.String("session", "", "session directory")
 		repo := fs.String("repo", "", "emit/ingest mode: the application's repository root (read only)")
 		window := fs.Float64("window", coderefs.DefaultWindow, "emit mode: event-window half-width around a finding's evidence, seconds")
 		out := fs.String("out", "", "emit/render mode: write to FILE instead of stdout")
 		ingest := fs.String("ingest", "", "validate answer JSON at FILE (or \"-\" for stdin) into refs.jsonl")
 		render := fs.Bool("render", false, "render an issue draft per mapped finding as Markdown")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
-			return usageErr(err)
+		if code, done := parse(); done {
+			return code
 		}
 		outSet, ingestSet, windowSet, repoSet := false, false, false, false
 		fs.Visit(func(f *flag.Flag) {
@@ -701,29 +692,29 @@ func Run(args []string) int {
 		// variable spliced into the flag, say), not a valid path — the draft-tests
 		// guard, applied to -repo as well.
 		if ingestSet && *ingest == "" {
-			return usageErr(fmt.Errorf("map: -ingest must not be empty"))
+			return usageErr(fmt.Errorf("%s: -ingest must not be empty", fs.Name()))
 		}
 		if outSet && *out == "" {
-			return usageErr(fmt.Errorf("map: -out must not be empty"))
+			return usageErr(fmt.Errorf("%s: -out must not be empty", fs.Name()))
 		}
 		if repoSet && *repo == "" {
-			return usageErr(fmt.Errorf("map: -repo must not be empty"))
+			return usageErr(fmt.Errorf("%s: -repo must not be empty", fs.Name()))
 		}
 		// map runs in exactly one mode, following draft-tests' rule: emit (neither
 		// -ingest nor -render), ingest (-ingest), or render (-render).
 		if *ingest != "" {
 			if *out != "" {
-				return usageErr(fmt.Errorf("map: -out and -ingest cannot be combined"))
+				return usageErr(fmt.Errorf("%s: -out and -ingest cannot be combined", fs.Name()))
 			}
 			if *render {
-				return usageErr(fmt.Errorf("map: -render and -ingest cannot be combined"))
+				return usageErr(fmt.Errorf("%s: -render and -ingest cannot be combined", fs.Name()))
 			}
 		}
 		if windowSet && (*ingest != "" || *render) {
-			return usageErr(fmt.Errorf("map: -window applies to the emit mode only"))
+			return usageErr(fmt.Errorf("%s: -window applies to the emit mode only", fs.Name()))
 		}
 		if math.IsNaN(*window) || math.IsInf(*window, 0) {
-			return usageErr(fmt.Errorf("map: -window must be a finite number of seconds, got %v", *window))
+			return usageErr(fmt.Errorf("%s: -window must be a finite number of seconds, got %v", fs.Name(), *window))
 		}
 		// -repo is what emit hands the host and what ingest checks paths against;
 		// render reads only what is on disk in the session and never opens the
@@ -732,11 +723,11 @@ func Run(args []string) int {
 		// no default repository, and a request without one cannot be answered.
 		if *render {
 			if repoSet {
-				return usageErr(fmt.Errorf("map: -repo applies to the emit and ingest modes only"))
+				return usageErr(fmt.Errorf("%s: -repo applies to the emit and ingest modes only", fs.Name()))
 			}
 		} else {
 			if *repo == "" {
-				return usageErr(fmt.Errorf("map: -repo is required (the application's repository root)"))
+				return usageErr(fmt.Errorf("%s: -repo is required (the application's repository root)", fs.Name()))
 			}
 			// Refused from the flags alone, at the usage status: a -repo that is not
 			// a directory is a wrong invocation, not a session that cannot be read.
@@ -744,26 +735,12 @@ func Run(args []string) int {
 				if err == nil {
 					err = fmt.Errorf("%s is not a directory", *repo)
 				}
-				return usageErr(fmt.Errorf("map: -repo: %v", err))
+				return usageErr(fmt.Errorf("%s: -repo: %v", fs.Name(), err))
 			}
 		}
-		sess, err := resolveSession(fs, *dir)
-		if err != nil {
-			return usageErr(err)
-		}
-		// The emitted request carries the repository's absolute path, the one
-		// place an absolute local path appears in any artefact this tool writes,
-		// and a session directory is an exchange unit. So in emit mode -out may
-		// not land inside the session: an operator who inferred the session from
-		// the current directory and wrote `-out request.md` would otherwise ship
-		// their machine's layout with the session. Refused from the paths alone,
-		// before any file is read.
-		if *ingest == "" && !*render && *out != "" {
-			if inside, err := insideDir(sess, *out); err != nil {
-				return usageErr(fmt.Errorf("map: -out: %v", err))
-			} else if inside {
-				return usageErr(fmt.Errorf("map: -out must not be inside the session directory (the request names the repository's absolute path, and a session directory is an exchange unit)"))
-			}
+		sess, code := resolveOutputSession(fs, *dir, *out, !*render)
+		if code != 0 {
+			return code
 		}
 		if *ingest != "" {
 			in := os.Stdin
@@ -779,11 +756,11 @@ func Run(args []string) int {
 			if err != nil {
 				return fail(err)
 			}
-			fmt.Printf("validated %d references → %s (all proposed)\n",
-				len(refs), filepath.Join(sess, session.RefsFile))
-			return 0
+			return announceSaved(fmt.Sprintf("validated %d references → %s (all proposed)\n",
+				len(refs), session.SafeText(filepath.Join(sess, session.RefsFile))))
 		}
 		var doc string
+		var err error
 		if *render {
 			doc, err = coderefs.Render(sess)
 		} else {
@@ -792,34 +769,44 @@ func Run(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		if *out != "" {
-			if err := session.WriteFileNoFollow(*out, []byte(doc), 0o644); err != nil {
-				return fail(err)
-			}
-			fmt.Printf("wrote %s\n", *out)
-			return 0
-		}
-		fmt.Print(doc)
-		return 0
+		return writeDocument(*out, doc)
 
-	case "review":
-		fs := flag.NewFlagSet("review", flag.ExitOnError)
+	case "review", "review findings", "review tests", "review refs":
+		guided := fs.Bool("guided", false, "explain each review choice and confirm before saving in a terminal")
 		dir := fs.String("session", "", "session directory")
-		kind := fs.String("kind", review.KindFindings, "which record family to review: findings | tests | refs")
-		finding := fs.String("finding", "", "non-interactive: the finding to judge (F-NNN)")
-		verdict := fs.String("verdict", "", "non-interactive: confirmed | rejected | duplicate-of-F-NNN")
-		test := fs.String("test", "", "non-interactive (-kind tests): the test draft to decide (T-NNN)")
-		decision := fs.String("decision", "", "non-interactive (-kind tests or refs): accepted | edited | rejected (edited is -kind tests only)")
-		edit := fs.String("edit", "", "with -decision edited: the replacement fields as a JSON object at FILE (or \"-\" for stdin)")
-		ref := fs.String("ref", "", "non-interactive (-kind refs): the reference to decide (R-NNN)")
-		repo := fs.String("repo", "", "-kind refs: the application's repository root, read only, to show the source around each reference")
-		fs.Parse(rest)
-		if err := rejectArgs(fs); err != nil {
-			return usageErr(err)
+		// Filter only help. The parser needs every flag to detect a
+		// missing value such as "-edit -kind=tests" before opening a file.
+		queue, named := strings.CutPrefix(cmd, "review ")
+		all := !topic || !named
+		var kind, finding, verdict, test, decision, edit, ref, repo string
+		if all {
+			fs.StringVar(&kind, "kind", review.KindFindings, "review queue: findings | tests | refs")
 		}
-		f, v := strings.TrimSpace(*finding), strings.TrimSpace(*verdict)
-		tst, dec := strings.TrimSpace(*test), strings.TrimSpace(*decision)
-		rf := strings.TrimSpace(*ref)
+		if all || queue == review.KindFindings {
+			fs.StringVar(&finding, "finding", "", "finding ID (F-NNN)")
+			fs.StringVar(&verdict, "verdict", "", "confirmed | rejected | duplicate-of-F-NNN")
+		}
+		if all || queue == review.KindTests {
+			fs.StringVar(&test, "test", "", "test draft ID (T-NNN)")
+			fs.StringVar(&edit, "edit", "", "replacement JSON file for an edited test, or - for stdin")
+		}
+		if all || queue == review.KindRefs {
+			fs.StringVar(&ref, "ref", "", "code reference ID (R-NNN)")
+			fs.StringVar(&repo, "repo", "", "repository root for viewing source during interactive review")
+		}
+		if all || queue != review.KindFindings {
+			choices := "accepted | rejected"
+			if all || queue == review.KindTests {
+				choices += " | edited (tests only)"
+			}
+			fs.StringVar(&decision, "decision", "", choices)
+		}
+		if code, done := parse(); done {
+			return code
+		}
+		f, v := strings.TrimSpace(finding), strings.TrimSpace(verdict)
+		tst, dec := strings.TrimSpace(test), strings.TrimSpace(decision)
+		rf := strings.TrimSpace(ref)
 		findingSet, verdictSet := false, false
 		kindSet, testSet, decisionSet, editSet := false, false, false, false
 		refSet, repoSet := false, false
@@ -843,6 +830,18 @@ func Run(args []string) int {
 				repoSet = true
 			}
 		})
+		if named {
+			if kindSet {
+				return usageErr(fmt.Errorf("%s: omit -kind when naming the review queue", cmd))
+			}
+			kind = queue
+		}
+		if *guided && (findingSet || verdictSet || testSet || decisionSet || editSet || refSet) {
+			return usageErr(fmt.Errorf("review: -guided is for interactive review only. Omit direct decision flags"))
+		}
+		if *guided && !interactive() {
+			return usageErr(fmt.Errorf("review: -guided needs a terminal for both input and output"))
+		}
 		// An explicitly-empty -finding or -verdict is a wrong invocation (an
 		// unset shell variable spliced into the flag, say), not omission —
 		// the analyze -ingest/-out precedent above. Left unchecked here, a
@@ -860,7 +859,7 @@ func Run(args []string) int {
 		// otherwise fall through to the interactive walk at exit 0 rather than refuse
 		// the caller's mistake. -edit is a path, so it is not trimmed (matching
 		// -ingest/-out); -kind, -test and -decision are identifiers and are.
-		if kindSet && strings.TrimSpace(*kind) == "" {
+		if kindSet && strings.TrimSpace(kind) == "" {
 			return usageErr(fmt.Errorf("review: -kind must not be empty"))
 		}
 		if testSet && tst == "" {
@@ -869,19 +868,19 @@ func Run(args []string) int {
 		if decisionSet && dec == "" {
 			return usageErr(fmt.Errorf("review: -decision must not be empty"))
 		}
-		if editSet && *edit == "" {
+		if editSet && edit == "" {
 			return usageErr(fmt.Errorf("review: -edit must not be empty"))
 		}
 		if refSet && rf == "" {
 			return usageErr(fmt.Errorf("review: -ref must not be empty"))
 		}
-		if repoSet && *repo == "" {
+		if repoSet && repo == "" {
 			return usageErr(fmt.Errorf("review: -repo must not be empty"))
 		}
 		// The record family is a closed set, so an unknown one is a wrong invocation
 		// rather than a silently-ignored value that would run the findings walk under
 		// a name the caller did not mean.
-		recordKind, err := review.ParseKindFlag(strings.TrimSpace(*kind))
+		recordKind, err := review.ParseKindFlag(strings.TrimSpace(kind))
 		if err != nil {
 			return usageErr(fmt.Errorf("review: %w", err))
 		}
@@ -896,32 +895,31 @@ func Run(args []string) int {
 			if f != "" || v != "" {
 				return usageErr(fmt.Errorf("review: -finding and -verdict apply to -kind findings, not -kind tests"))
 			}
-			if rf != "" || *repo != "" {
+			if rf != "" || repo != "" {
 				return usageErr(fmt.Errorf("review: -ref and -repo apply to -kind refs, not -kind tests"))
 			}
 		case review.KindRefs:
 			if f != "" || v != "" {
 				return usageErr(fmt.Errorf("review: -finding and -verdict apply to -kind findings, not -kind refs"))
 			}
-			if tst != "" || *edit != "" {
+			if tst != "" || edit != "" {
 				return usageErr(fmt.Errorf("review: -test and -edit apply to -kind tests, not -kind refs"))
 			}
 		default:
 			// The refs family is checked first so that -ref alongside -decision is
 			// named for the flag that identifies the family, not for the one the
 			// two families share.
-			if rf != "" || *repo != "" {
+			if rf != "" || repo != "" {
 				return usageErr(fmt.Errorf("review: -ref and -repo apply to -kind refs, not -kind findings"))
 			}
-			if tst != "" || dec != "" || *edit != "" {
+			if tst != "" || dec != "" || edit != "" {
 				return usageErr(fmt.Errorf("review: -test, -decision and -edit apply to -kind tests, not -kind findings"))
 			}
 		}
 		// The -ref/-decision pairing, the reference id's syntax, and the decision
-		// enum (no "edited": a wrong path is rejected and a corrected one is
-		// ingested, never patched) are invocation facts, refused at the usage
-		// status. A -repo that is not a directory is refused the same way, as map
-		// refuses it; the walk opens it read-only for the source snippet.
+		// enum (accepted or rejected) are invocation facts, refused at the usage
+		// status. As in map, -repo must name a directory. The walk opens it
+		// read-only for the source snippet.
 		if recordKind == review.KindRefs {
 			if rf != "" && dec == "" {
 				return usageErr(fmt.Errorf("review: -decision is required with -ref"))
@@ -937,16 +935,16 @@ func Run(args []string) int {
 					return usageErr(fmt.Errorf("review: %w", err))
 				}
 			}
-			if *repo != "" {
+			if repo != "" {
 				// The snippet is shown only by the interactive walk, so -repo beside
 				// a single decision would be silently ignored; refused instead, as
 				// map refuses -window outside emit.
 				if rf != "" {
 					return usageErr(fmt.Errorf("review: -repo applies to the interactive walk, not to -ref/-decision"))
 				}
-				if fi, err := os.Stat(*repo); err != nil || !fi.IsDir() {
+				if fi, err := os.Stat(repo); err != nil || !fi.IsDir() {
 					if err == nil {
-						err = fmt.Errorf("%s is not a directory", *repo)
+						err = fmt.Errorf("%s is not a directory", repo)
 					}
 					return usageErr(fmt.Errorf("review: -repo: %v", err))
 				}
@@ -974,10 +972,10 @@ func Run(args []string) int {
 		// An "edited" decision with no replacement fields is not representable, and
 		// an -edit alongside any other decision would be silently discarded, so each
 		// half of the pairing is refused from the flags alone.
-		if dec == "edited" && *edit == "" {
+		if dec == "edited" && edit == "" {
 			return usageErr(fmt.Errorf("review: -edit is required with -decision edited"))
 		}
-		if *edit != "" && dec != "edited" {
+		if edit != "" && dec != "edited" {
 			return usageErr(fmt.Errorf("review: -edit applies only to -decision edited"))
 		}
 		// The -finding/-verdict pairing and the verdict's syntax are invocation
@@ -1012,19 +1010,19 @@ func Run(args []string) int {
 		}
 		// Resolved last of the invocation checks (see report above): a run refused
 		// for another flag must not first announce an inferred session.
-		sess, err := resolveSession(fs, *dir)
-		if err != nil {
-			return usageErr(err)
+		sess, code := resolveSession(fs, *dir)
+		if code != 0 {
+			return code
 		}
 		// Read the replacement fields through the no-follow guard, like every other
 		// operator-named path on a session surface: the edit is naturally saved beside
 		// the session, and a received session can ship a FIFO or a symlink at that name.
 		var editIn io.Reader
-		if *edit != "" {
-			if *edit == "-" {
+		if edit != "" {
+			if edit == "-" {
 				editIn = os.Stdin
 			} else {
-				ef, err := session.OpenFileNoFollowRead(*edit)
+				ef, err := session.OpenFileNoFollowRead(edit)
 				if err != nil {
 					return fail(err)
 				}
@@ -1041,36 +1039,81 @@ func Run(args []string) int {
 			Decision: dec,
 			EditIn:   editIn,
 			Ref:      rf,
-			Repo:     *repo,
+			Repo:     repo,
 			In:       os.Stdin,
 			Out:      os.Stdout,
 			IsTTY:    isCharDevice(os.Stdin),
+			Guided:   *guided,
 			Today:    time.Now().Format("2006-01-02"),
 		}); err != nil {
 			return fail(err)
 		}
 		return 0
 
-	case "version":
-		// version and help parse no flags, so the shared rejectArgs guard never
-		// sees their leftovers; the same no-positional contract applies.
+	case "version", "--version", "-version":
+		if topic || len(rest) == 1 && (rest[0] == "-h" || rest[0] == "--help" || rest[0] == "-help") {
+			return writeDocument("", "Usage: testimony version (also --version or -version)\n")
+		}
 		if len(rest) > 0 {
 			return usageErr(fmt.Errorf("version: unexpected argument %q (the command takes no positional arguments)", rest[0]))
 		}
-		fmt.Println("testimony", Version)
-		return 0
+		return writeDocument("", "testimony "+Version+"\n")
 
-	case "help", "-h", "--help":
+	case "help", "-h", "-help", "--help":
 		if len(rest) > 0 {
-			return usageErr(fmt.Errorf("help: unexpected argument %q (the command takes no positional arguments)", rest[0]))
+			return usageErr(fmt.Errorf("help: unexpected argument %q (use testimony COMMAND --help)", rest[len(rest)-1]))
 		}
-		fmt.Print(usage)
-		return 0
+		return writeDocument("", outputView(terminal(os.Stdout), false).help())
 
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", cmd, usage)
+		if topic {
+			return usageErr(fmt.Errorf("help: unexpected argument %q (run testimony --help for the command list)", cmd))
+		}
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", cmd, terminalView{}.help())
 		return 2
 	}
+}
+
+// reservedOutput keeps an exported document from replacing the session's
+// evidence, including when -session and the output parent use different aliases.
+func reservedOutput(dir, path string) bool {
+	switch strings.ToLower(filepath.Base(path)) {
+	case session.ManifestFile, session.AudioFile, session.AudioOffsetFile, session.ScreenFile, session.ScreenWebMFile,
+		session.RawEventsFile, session.TerminalCastFile, session.InteractionsFile,
+		session.TranscriptFile, session.TimelineFile, session.FindingsFile,
+		session.TestsFile, session.RefsFile, session.ReportFile:
+		root, err := os.Stat(dir)
+		if err != nil {
+			return false // The session reader reports missing or unreadable directories.
+		}
+		parent, err := os.Stat(filepath.Dir(path))
+		return err == nil && os.SameFile(root, parent)
+	}
+	return false
+}
+
+// announceSaved keeps the destination visible even if the confirmation
+// cannot reach stdout. Only summaries belong here, never document contents.
+func announceSaved(summary string) int {
+	if _, err := io.WriteString(os.Stdout, summary); err != nil {
+		fmt.Fprint(os.Stderr, summary)
+		return fail(fmt.Errorf("write stdout: %w", err))
+	}
+	return 0
+}
+
+// writeDocument only reports success once the document reaches its destination.
+func writeDocument(path, doc string) int {
+	if path != "" {
+		if err := session.WriteStringAtomicNoFollow(path, doc, 0o644); err != nil {
+			return fail(err)
+		}
+		return announceSaved("wrote " + session.SafeText(path) + "\n")
+	}
+	if _, err := io.WriteString(os.Stdout, doc); err != nil {
+		return fail(fmt.Errorf("write stdout: %w", err))
+	}
+	return 0
 }
 
 // describeProvenance renders the declaration for the ingest success line, so the
@@ -1145,16 +1188,122 @@ func resolveExisting(abs string) string {
 	}
 }
 
-// rejectArgs refuses leftover positional arguments after flag parsing. Flag
-// parsing stops at the first non-flag argument, so a stray positional silently
-// discarded every flag that followed it and the command ran with defaults at
-// exit 0 — an invocation the operator never gave. No command takes positional
-// arguments (docs/reference/cli.md), so a leftover is a usage error.
-func rejectArgs(fs *flag.FlagSet) error {
-	if fs.NArg() > 0 {
-		return fmt.Errorf("%s: unexpected argument %q (the command takes no positional arguments)", fs.Name(), fs.Arg(0))
+// parseFlags returns a final exit code for help and invalid invocations.
+// Keep the flag package's own diagnostics, but don't let it exit Run's caller.
+func parseFlags(fs *flag.FlagSet, args []string) (code int, done bool) {
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0, true
+		}
+		return 2, true
 	}
-	return nil
+	// Go accepts another option as a string value. In particular, -out
+	// -render writes the wrong document to a file named "-render". Keep
+	// negative numbers, stdin ("-") and explicit -out=-render unambiguous.
+	for i := 0; i+1 < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		f := fs.Lookup(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"))
+		if f == nil { // includes -flag=value
+			continue
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+			continue
+		}
+		i++
+		if strings.HasPrefix(args[i], "-") {
+			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(args[i], "-"), "-"), "=")
+			if fs.Lookup(name) != nil || name == "h" || name == "help" || args[i] == "--" {
+				return usageErr(fmt.Errorf("%s: %s needs a value before %s (use %s=%s for a literal value)", fs.Name(), arg, args[i], arg, args[i])), true
+			}
+		}
+	}
+	if fs.NArg() > 0 {
+		return usageErr(fmt.Errorf("%s: unexpected argument %q (the command takes no positional arguments)", fs.Name(), fs.Arg(0))), true
+	}
+	return 0, false
+}
+
+// followUpCommand keeps the executable the user launched, even before
+// a PATH update or when a different version is installed under the same
+// name. Some sample instructions run after changing into the session.
+func followUpCommand(inSession bool) string {
+	program := os.Args[0]
+	if goRunExecutable(program) {
+		cwd, _ := os.Getwd()
+		pkg := goRunPackage(cwd)
+		if inSession && cwd != "" {
+			return commandPath("go -C ", cwd, "testimony_path") + " run " + pkg
+		}
+		return "go run " + pkg
+	}
+	if inSession && strings.ContainsRune(program, filepath.Separator) && !filepath.IsAbs(program) {
+		if abs, err := os.Executable(); err == nil {
+			program = abs
+		}
+	}
+	return commandPath("", program, "testimony_path")
+}
+
+// goRunPackage locates the command relative to a source invocation.
+// Stay inside the current Go module, including when run from a subfolder.
+func goRunPackage(cwd string) string {
+	if filepath.Base(cwd) == "testimony" && filepath.Base(filepath.Dir(cwd)) == "cmd" {
+		return "."
+	}
+	for dir := cwd; dir != "" && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); os.IsNotExist(err) {
+			continue
+		}
+		cmd := filepath.Join(dir, "cmd", "testimony")
+		if info, err := os.Stat(filepath.Join(cmd, "main.go")); err == nil && info.Mode().IsRegular() {
+			if pkg, err := filepath.Rel(cwd, cmd); err == nil {
+				if !strings.HasPrefix(pkg, ".") {
+					return "./" + pkg
+				}
+				return pkg
+			}
+		}
+		break
+	}
+	return "./cmd/testimony"
+}
+
+// commandPath keeps a nonprinting executable or checkout path usable in
+// a copied command. The final dot prevents command substitution from
+// stripping trailing newlines. All ordinary paths use the short form.
+func commandPath(prefix, path, variable string) string {
+	if session.SafeText(path) == path {
+		return prefix + session.ShellPath(path)
+	}
+	var escaped strings.Builder
+	for i := 0; i < len(path); i++ {
+		if c := path[i]; c >= ' ' && c < 0x7f && c != '\\' {
+			escaped.WriteByte(c)
+		} else {
+			fmt.Fprintf(&escaped, `\0%03o`, c)
+		}
+	}
+	return variable + `=$(printf '%b.' ` + session.ShellPath(escaped.String()) + `) && ` + prefix + `"${` + variable + `%.}"`
+}
+
+// go run can start either a temporary go-build.../b001/exe binary or
+// a cached executable under <two digits>/<64 hex digits>-d. Neither is
+// a durable command to copy from the source build instructions.
+func goRunExecutable(program string) bool {
+	dir := filepath.Dir(program)
+	parent := filepath.Dir(dir)
+	name := filepath.Base(dir)
+	if name == "exe" {
+		return strings.HasPrefix(filepath.Base(filepath.Dir(parent)), "go-build")
+	}
+	if len(name) != 66 || !strings.HasSuffix(name, "-d") || filepath.Base(parent) != name[:2] {
+		return false
+	}
+	_, err := hex.DecodeString(name[:64])
+	return err == nil
 }
 
 // defaultRootDisplay is the default session root as an operator writes it —
@@ -1162,10 +1311,10 @@ func rejectArgs(fs *flag.FlagSet) error {
 // rather than the expanded path of whoever happens to be running the command.
 const defaultRootDisplay = "~/Testimony/sessions"
 
-// defaultSessionRoot returns the root under which record and demo create a new
+// defaultSessionRoot returns the root under which record, demo, ui and sample create a new
 // session when -out is not given. It is the single definition of that default:
-// both commands register the value it returns as their -out default, so `-h`
-// shows the real directory a session will land in and the two cannot drift.
+// all four commands register the value it returns as their -out default, so `-h`
+// shows the real directory a session will land in and the defaults cannot drift.
 //
 // The root is fixed rather than relative to the working directory because a
 // session is evidence an operator comes back to, and a relative "sessions"
@@ -1185,10 +1334,30 @@ func defaultSessionRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !filepath.IsAbs(home) {
+		return "", fmt.Errorf("home directory must be an absolute path")
+	}
 	return filepath.Join(home, "Testimony", "sessions"), nil
 }
 
-// unresolvedRootErr phrases the refusal both capture commands give when -out is
+// checkSessionRoot accepts an explicit root even when HOME is unavailable.
+func checkSessionRoot(fs *flag.FlagSet, out string, rootErr error) error {
+	if out != "" {
+		return nil
+	}
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "out" {
+			set = true
+		}
+	})
+	if !set && rootErr != nil {
+		return fmt.Errorf("%s: %w", fs.Name(), unresolvedRootErr(rootErr))
+	}
+	return fmt.Errorf("%s: -out must not be empty", fs.Name())
+}
+
+// unresolvedRootErr phrases the refusal session creators give when -out is
 // omitted and the default root cannot be resolved. It names the root, carries
 // the reason, and tells the operator the one thing that gets them moving —
 // exactly one flag — rather than leaving them to discover it in the usage block.
@@ -1228,8 +1397,16 @@ func unresolvedRootErr(err error) error {
 // carry the `session` field that session.Create always writes and
 // docs/reference/session-directory.md requires. A manifest that fails to parse
 // still infers, so a genuinely corrupt Testimony session reports its real
-// parse error instead of a misleading "holds no manifest.json".
-func resolveSession(fs *flag.FlagSet, dir string) (string, error) {
+// parse error instead of a misleading "holds no manifest.json". Fail here
+// even for commands that do not otherwise read the manifest.
+func resolveSession(fs *flag.FlagSet, dir string) (string, int) {
+	return resolveOutputSession(fs, dir, "", false)
+}
+
+// A map request includes a local repository path, so its output must stay
+// outside the session. Check all output paths before announcing inference.
+func resolveOutputSession(fs *flag.FlagSet, dir, out string, outside bool) (string, int) {
+	var manifestErr error
 	set := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "session" {
@@ -1238,21 +1415,44 @@ func resolveSession(fs *flag.FlagSet, dir string) (string, error) {
 	})
 	if set {
 		if dir == "" {
-			return "", fmt.Errorf("%s: -session must not be empty", fs.Name())
+			return "", usageErr(fmt.Errorf("%s: -session must not be empty", fs.Name()))
 		}
-		return dir, nil
+		resolved, err := session.ResolveDir(dir)
+		if err != nil {
+			return "", fail(fmt.Errorf("%s: -session: %w", fs.Name(), err))
+		}
+		dir = resolved
+	} else {
+		dir = "."
+		fi, err := os.Lstat(session.ManifestFile)
+		if err != nil || !fi.Mode().IsRegular() {
+			return "", usageErr(fmt.Errorf("%s: -session is required (no -session flag, and the current directory holds no regular %s file)",
+				fs.Name(), session.ManifestFile))
+		}
+		m, err := session.LoadManifest(".")
+		manifestErr = err
+		if err == nil && m.Session == "" {
+			return "", usageErr(fmt.Errorf("%s: -session is required (the current directory holds a %s, but it is not a session manifest: no %q field)",
+				fs.Name(), session.ManifestFile, "session"))
+		}
 	}
-	fi, err := os.Lstat(session.ManifestFile)
-	if err != nil || !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s: -session is required (no -session flag, and the current directory holds no regular %s file)",
-			fs.Name(), session.ManifestFile)
+	if out != "" && outside {
+		if inside, err := insideDir(dir, out); err != nil {
+			return "", usageErr(fmt.Errorf("%s: -out: %v", fs.Name(), err))
+		} else if inside {
+			return "", usageErr(fmt.Errorf("%s: -out must not be inside the session directory (the request names the repository's absolute path, and a session directory is an exchange unit)", fs.Name()))
+		}
 	}
-	if m, err := session.LoadManifest("."); err == nil && m.Session == "" {
-		return "", fmt.Errorf("%s: -session is required (the current directory holds a %s, but it is not a session manifest: no %q field)",
-			fs.Name(), session.ManifestFile, "session")
+	if reservedOutput(dir, out) {
+		return "", usageErr(fmt.Errorf("%s: -out would replace a session file, choose a different filename", fs.Name()))
 	}
-	fmt.Fprintf(os.Stderr, "%s: using session . (inferred from the current directory)\n", fs.Name())
-	return ".", nil
+	if !set {
+		fmt.Fprintf(os.Stderr, "%s: using session . (inferred from the current directory)\n", fs.Name())
+		if manifestErr != nil {
+			return "", fail(manifestErr)
+		}
+	}
+	return dir, 0
 }
 
 // printErr writes an operator-facing error in the one shape every command uses.
