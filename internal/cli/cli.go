@@ -516,7 +516,7 @@ func Run(args []string) int {
 		}
 		// Resolved last of the invocation checks (see report above): a run refused
 		// for another flag must not first announce an inferred session.
-		sess, code := resolveOutputSession(fs, *dir, *out, false)
+		sess, code := resolveOutputSession(fs, *dir, out, false)
 		if code != 0 {
 			return code
 		}
@@ -625,7 +625,7 @@ func Run(args []string) int {
 		}
 		// Resolved last of the invocation checks (see report above): a run refused
 		// for another flag must not first announce an inferred session.
-		sess, code := resolveOutputSession(fs, *dir, *out, false)
+		sess, code := resolveOutputSession(fs, *dir, out, false)
 		if code != 0 {
 			return code
 		}
@@ -738,7 +738,7 @@ func Run(args []string) int {
 				return usageErr(fmt.Errorf("%s: -repo: %v", fs.Name(), err))
 			}
 		}
-		sess, code := resolveOutputSession(fs, *dir, *out, !*render)
+		sess, code := resolveOutputSession(fs, *dir, out, !*render)
 		if code != 0 {
 			return code
 		}
@@ -1400,12 +1400,12 @@ func unresolvedRootErr(err error) error {
 // parse error instead of a misleading "holds no manifest.json". Fail here
 // even for commands that do not otherwise read the manifest.
 func resolveSession(fs *flag.FlagSet, dir string) (string, int) {
-	return resolveOutputSession(fs, dir, "", false)
+	return resolveOutputSession(fs, dir, nil, false)
 }
 
 // A map request includes a local repository path, so its output must stay
 // outside the session. Check all output paths before announcing inference.
-func resolveOutputSession(fs *flag.FlagSet, dir, out string, outside bool) (string, int) {
+func resolveOutputSession(fs *flag.FlagSet, dir string, output *string, outside bool) (string, int) {
 	var manifestErr error
 	set := false
 	fs.Visit(func(f *flag.Flag) {
@@ -1435,6 +1435,21 @@ func resolveOutputSession(fs *flag.FlagSet, dir, out string, outside bool) (stri
 			return "", usageErr(fmt.Errorf("%s: -session is required (the current directory holds a %s, but it is not a session manifest: no %q field)",
 				fs.Name(), session.ManifestFile, "session"))
 		}
+	}
+	// Resolve parent components before cleaning the path. In particular,
+	// link/.. visits the linked folder's parent. Check and write the same
+	// location, leaving the final filename for the no-follow writer.
+	var out string
+	if output != nil && *output != "" {
+		parent, name := filepath.Split(*output)
+		resolved, err := session.ResolveDir(parent)
+		if err != nil {
+			return "", fail(fmt.Errorf("%s: -out: %w", fs.Name(), err))
+		}
+		if resolved != parent && name != "" && name != "." && name != ".." {
+			*output = filepath.Join(resolved, name)
+		}
+		out = *output
 	}
 	if out != "" && outside {
 		if inside, err := insideDir(dir, out); err != nil {

@@ -131,7 +131,11 @@ func newRepoRoot(repo string) (repoRoot, error) {
 	if repo == "" {
 		return repoRoot{}, errors.New("repository path must be non-empty")
 	}
-	abs, err := filepath.Abs(repo)
+	dir, err := session.ResolveDir(repo)
+	if err != nil {
+		return repoRoot{}, fmt.Errorf("repository %s: %w", repo, err)
+	}
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return repoRoot{}, fmt.Errorf("repository %s: %w", repo, err)
 	}
