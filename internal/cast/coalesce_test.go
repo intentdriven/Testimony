@@ -121,6 +121,12 @@ func TestCoalescerBoundaries(t *testing.T) {
 			wantTimes: []int64{1000},
 		},
 		{
+			name:      "a gap one microsecond below the boundary does not round up",
+			events:    []castEvent{out(1, "$ "), out(1.249999, "ls\n")},
+			wantText:  []string{"$ ls\n"},
+			wantTimes: []int64{1000},
+		},
+		{
 			// A record states one time, so the span cap bounds how stale that
 			// instant can be.
 			name: "the one-second span cap closes a long burst",
@@ -136,6 +142,15 @@ func TestCoalescerBoundaries(t *testing.T) {
 			events: []castEvent{
 				out(0.000, "a"), out(0.200, "b"), out(0.400, "c"),
 				out(0.600, "d"), out(0.800, "e"), out(0.999, "f"),
+			},
+			wantText:  []string{"abcdef"},
+			wantTimes: []int64{0},
+		},
+		{
+			name: "a span one microsecond below the boundary does not round up",
+			events: []castEvent{
+				out(0, "a"), out(0.2, "b"), out(0.4, "c"),
+				out(0.6, "d"), out(0.8, "e"), out(0.999999, "f"),
 			},
 			wantText:  []string{"abcdef"},
 			wantTimes: []int64{0},

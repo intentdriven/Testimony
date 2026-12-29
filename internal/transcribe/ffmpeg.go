@@ -1,8 +1,8 @@
 package transcribe
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/intentdriven/Testimony/internal/session"
+	tailbuffer "github.com/intentdriven/Testimony/internal/tail"
 )
 
 // audioExts are the accepted voice-recording containers: QuickTime outputs
@@ -49,29 +50,25 @@ func checkExternalAudio(in string) error {
 	if err := CheckAudioExt(in); err != nil {
 		return err
 	}
-	if fi, err := os.Stat(in); err != nil {
+	fi, err := os.Stat(in)
+	if err != nil {
 		return fmt.Errorf("audio file: %w", err)
-	} else if !fi.Mode().IsRegular() {
-		return fmt.Errorf("refusing to read %s: it is not a regular file", in)
 	}
-	return nil
+	return checkRecording(in, fi)
 }
 
-// convertAudio produces the canonical ASR input — 16 kHz mono PCM WAV — from
-// the original recording via an ffmpeg subprocess. beforeFinalise, when
-// non-nil, runs after the conversion succeeded but before the rename replaces
-// out, so a caller can insert its own last refusal (the offset sidecar write)
-// while the session is still byte-for-byte as it was found.
-func convertAudio(in, out string, beforeFinalise func() error) error {
+// convertAudio produces the canonical ASR input (16 kHz mono PCM WAV) from
+// the original recording via an ffmpeg subprocess.
+func convertAudio(in, out string) error {
 	if err := checkExternalAudio(in); err != nil {
 		return err
 	}
-	if err := checkPlainOutput(out); err != nil {
+	if _, err := session.CheckOutput(out); err != nil {
 		return err
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		return fmt.Errorf("ffmpeg not found on PATH (needed to produce the 16 kHz mono %s): brew install ffmpeg", session.AudioFile)
+		return fmt.Errorf("ffmpeg not found on PATH (needed to convert your recording to %s). Choose local if offered by the Testimony installer or run brew install ffmpeg with Homebrew", session.AudioFile)
 	}
 	// Convert into a temp file beside out, then rename over out only on success (see
 	// atomicConvert), so an interrupted or crashed ffmpeg (Ctrl+C, SIGKILL, ENOSPC)
@@ -79,7 +76,17 @@ func convertAudio(in, out string, beforeFinalise func() error) error {
 	// treat as the whole recording.
 	return atomicConvert(out, func(tmpPath string) error {
 		return convertRunner(ffmpeg, in, tmpPath)
-	}, beforeFinalise)
+	})
+}
+
+// mediaPath keeps local names like -draft.wav or 10:30.m4a from being
+// parsed as options or URLs. Do not clean user paths across symlinks.
+func mediaPath(path string) string {
+	first, _, _ := strings.Cut(path, "/")
+	if strings.HasPrefix(first, "-") || strings.Contains(first, ":") {
+		return "./" + path
+	}
+	return path
 }
 
 // convertRunner runs the actual ffmpeg conversion into the temp path. A var
@@ -89,15 +96,18 @@ func convertAudio(in, out string, beforeFinalise func() error) error {
 // producer was pointed at the temp or at out itself. Production never
 // reassigns it.
 var convertRunner = func(ffmpeg, in, tmpPath string) error {
-	cmd := exec.Command(ffmpeg, "-y", "-i", in, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", tmpPath)
+	// FFmpeg can otherwise report success for just the playable prefix
+	// of a damaged recording, or for a WAV header with no audio samples.
+	cmd := exec.Command(ffmpeg, "-y", "-xerror", "-abort_on", "empty_output",
+		"-i", mediaPath(in), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", mediaPath(tmpPath))
 	// A bounded tail instead of CombinedOutput: a crafted or damaged container
 	// makes ffmpeg warn per packet, so its chatter is attacker-scalable, and
 	// only tail(≤800 bytes) is ever read — and only on error (see sink.go).
-	var sink tailSink
+	var sink tailbuffer.Buffer
 	cmd.Stdout = &sink
 	cmd.Stderr = &sink
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("ffmpeg: %w\n%s", err, tail(sink.bytes()))
+		return fmt.Errorf("ffmpeg: %w\n%s", err, tail(sink.Bytes()))
 	}
 	return nil
 }
@@ -109,10 +119,8 @@ var convertRunner = func(ffmpeg, in, tmpPath string) error {
 // removed, so a failed conversion never leaves a truncated file that a later run would
 // mistake for the whole recording. The temp shares out's directory so the rename stays
 // on one filesystem and is atomic. The producer receives the temp path.
-// beforeFinalise, when non-nil, is the caller's last refusal: it runs
-// immediately before the rename, and its error aborts with out untouched.
-func atomicConvert(out string, produce func(tmpPath string) error, beforeFinalise func() error) error {
-	// A rename over an EXISTING out (checkPlainOutput already refused a symlink
+func atomicConvert(out string, produce func(tmpPath string) error) error {
+	// A rename over an EXISTING out (session.CheckOutput already refused a symlink
 	// or other non-regular target, so a Lstat hit here is a regular file) must
 	// preserve that file's own mode: a direct ffmpeg write reopens an existing
 	// path with O_TRUNC, which open(2) honours by leaving the current mode
@@ -138,6 +146,14 @@ func atomicConvert(out string, produce func(tmpPath string) error, beforeFinalis
 	if err := produce(tmpPath); err != nil {
 		return err
 	}
+	// CreateTemp leaves an empty file even if the converter writes nothing.
+	fi, err := os.Lstat(tmpPath)
+	if err != nil {
+		return fmt.Errorf("audio convert: %w", err)
+	}
+	if err := checkRecording("converted audio", fi); err != nil {
+		return err
+	}
 	finalPerm := priorPerm
 	if !havePrior {
 		// os.CreateTemp reserves the name at 0600; a direct ffmpeg write onto a
@@ -156,45 +172,8 @@ func atomicConvert(out string, produce func(tmpPath string) error, beforeFinalis
 	if err := os.Chmod(tmpPath, finalPerm); err != nil {
 		return fmt.Errorf("audio convert: finalise %s: %w", out, err)
 	}
-	if beforeFinalise != nil {
-		if err := beforeFinalise(); err != nil {
-			return err
-		}
-	}
 	if err := os.Rename(tmpPath, out); err != nil {
 		return fmt.Errorf("audio convert: finalise %s: %w", out, err)
-	}
-	return nil
-}
-
-// checkPlainOutput refuses an ffmpeg output path that already exists as anything
-// other than a regular file. ffmpeg is handed the path as a string and told to
-// overwrite it with -y, so this write cannot go through
-// session.OpenFileNoFollow, and ffmpeg opens without either O_NOFOLLOW or
-// O_NONBLOCK. A session directory is an exchange unit — a shared or downloaded
-// session may be attacker-authored — and both non-regular cases matter there. A
-// symlink pre-planted at audio.wav would silently redirect the whole conversion
-// outside the session, overwriting an arbitrary file the operator never named. A
-// FIFO planted at the same path is worse than useless: ffmpeg's open(2) blocks
-// for ever waiting for a reader that never arrives, so `testimony transcribe`
-// hangs rather than failing, on a session the operator merely received. os.Lstat
-// does not resolve the link, so a symlink is reported with ModeSymlink set even
-// when its target is missing; it is named separately from the general refusal
-// because a redirected write and a stuck one call for different remedies. An
-// absent path is fine — that is the ordinary case, and ffmpeg creates it.
-func checkPlainOutput(path string) error {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to write %s: it is a symlink", path)
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("refusing to write %s: it is not a regular file", path)
 	}
 	return nil
 }
@@ -205,6 +184,9 @@ func checkPlainOutput(path string) error {
 // bound hermetically; production never reassigns it.
 var deriveOffsetFn = deriveOffset
 
+// A stalled metadata lookup must not indefinitely delay conversion.
+var metadataProbeTimeout = 15 * time.Second
+
 // deriveOffset reads the original recording's creation time via ffprobe and
 // returns creation_epoch_seconds − t0_epoch_seconds. The boolean is false
 // whenever ffprobe or the creation_time tag is unavailable — derivation is
@@ -214,13 +196,14 @@ func deriveOffset(audio string, t0EpochMS int64) (float64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	cmd := exec.Command(ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", audio)
-	// A bounded head instead of cmd.Output(): -show_format prints every
-	// format-level tag whole (JSON-escaped, so control bytes inflate
-	// several-fold), and a crafted file carrying huge metadata would otherwise
-	// make this best-effort derivation buffer all of it to read one timestamp.
-	// A capped, truncated JSON fails to parse and lands on the same graceful
-	// (0, false) path as a missing tag (see sink.go).
+	ctx, cancel := context.WithTimeout(context.Background(), metadataProbeTimeout)
+	defer cancel()
+	// A large unrelated tag in the full format dump can crowd the
+	// creation time out of the bounded response and silently lose sync.
+	cmd := exec.CommandContext(ctx, ffprobe, "-v", "quiet", "-print_format", "json",
+		"-show_entries", "format_tags=creation_time", mediaPath(audio))
+	cmd.WaitDelay = 2 * time.Second // bound pipe draining if a helper inherited stdout
+	// The selected tag itself can still be oversized.
 	var out headSink
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
@@ -241,7 +224,13 @@ func deriveOffset(audio string, t0EpochMS int64) (float64, bool) {
 	if !ok {
 		return 0, false
 	}
-	return float64(created.UnixMilli())/1000.0 - float64(t0EpochMS)/1000.0, true
+	// Subtract on the clock, then divide once. Converting the epochs, or
+	// whole and fractional seconds, separately can move a rounding tie.
+	delta := created.Sub(time.UnixMilli(t0EpochMS))
+	if delta%time.Microsecond == 0 {
+		return float64(delta.Microseconds()) / 1e6, true
+	}
+	return float64(delta) / 1e9, true
 }
 
 // parseCreationTime accepts the RFC3339-ish stamps QuickTime/ffmpeg write,

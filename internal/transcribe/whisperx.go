@@ -19,18 +19,8 @@ type whisperxOutput struct {
 	Language string            `json:"language"`
 }
 
-// whisperxSegment is how one segment of the engine's output is decoded before
-// it is trusted. Start and End are pointers so that an absent time stays
-// distinguishable from a genuine 0: a segment of speech at the very start of
-// the recording legitimately carries start 0, so a value-typed field cannot
-// tell the two apart. With one, a segment whose start whisperx omitted decodes
-// to 0 and mapSegments files the utterance at session time 0 — speech planted
-// at the head of the evidence record, minutes from where it was actually said,
-// with nothing on the record to say the engine never placed it. The word-level
-// fields below have carried pointers for exactly this reason since they were
-// written; the segment-level ones were the omission. This mirrors the guard
-// timeline.rawInteraction and analyze.rawFinding apply to their own untrusted
-// times.
+// whisperxSegment keeps both times as pointers. The engine must supply
+// both, and missing timestamps must remain distinct from an actual zero.
 type whisperxSegment struct {
 	Start   *float64       `json:"start"`
 	End     *float64       `json:"end"`
@@ -39,11 +29,13 @@ type whisperxSegment struct {
 	Words   []whisperxWord `json:"words"`
 }
 
+// Only a word's start affects alignment. Decode end and confidence as
+// numeric values for type checking without allocating separate pointers.
 type whisperxWord struct {
 	Word    string   `json:"word"`
 	Start   *float64 `json:"start"` // absent when alignment failed for the word
-	End     *float64 `json:"end"`
-	Score   *float64 `json:"score"`
+	End     float64  `json:"end"`
+	Score   float64  `json:"score"`
 	Speaker string   `json:"speaker"`
 }
 
@@ -56,15 +48,15 @@ func runWhisperX(bin, wav string, opts Options) ([]segment, error) {
 	}
 	defer os.RemoveAll(tmp)
 
-	device, compute := resolveCompute(opts.Device, opts.Compute, runtime.GOOS, cudaVisible())
-	cmd := exec.Command(bin, wav,
+	device, compute := resolveCompute(opts.Device, opts.Compute, runtime.GOOS, cudaVisible)
+	cmd := exec.Command(bin, mediaPath(wav),
 		"--model", opts.Model,
 		"--language", opts.Language,
 		"--device", device,
 		"--compute_type", compute,
 		"--vad_method", resolveVAD(opts.VAD),
 		"--output_format", "json",
-		"--output_dir", tmp)
+		"--output_dir", mediaPath(tmp))
 	if raw, err := runWithHeartbeat(cmd, opts.Log, "whisperx"); err != nil {
 		return nil, fmt.Errorf("whisperx: %w\n%s", err, tail(raw))
 	}
@@ -84,10 +76,10 @@ func runWhisperX(bin, wav string, opts Options) ([]segment, error) {
 // NVIDIA GPU is plausibly present (never on darwin),
 // and the compute type follows the device (float16 needs a GPU; CTranslate2
 // rejects it on CPU, where int8 is the sensible default).
-func resolveCompute(devicePref, computePref, goos string, hasCUDA bool) (device, compute string) {
+func resolveCompute(devicePref, computePref, goos string, hasCUDA func() bool) (device, compute string) {
 	device = devicePref
 	if device == "" || device == "auto" {
-		if goos != "darwin" && hasCUDA {
+		if goos != "darwin" && hasCUDA() {
 			device = "cuda"
 		} else {
 			device = "cpu"
@@ -144,6 +136,11 @@ func CheckVAD(pref string) error {
 // nvidia-smi on PATH as the proxy (no bindings, per the zero-dependency
 // rule; the driver always ships it).
 func cudaVisible() bool {
+	// A shared machine can have the driver installed while this process
+	// has no GPUs assigned. WhisperX sees the same device mask.
+	if mask, set := os.LookupEnv("CUDA_VISIBLE_DEVICES"); set && (mask == "" || mask == "-1") {
+		return false
+	}
 	_, err := exec.LookPath("nvidia-smi")
 	return err == nil
 }
@@ -190,6 +187,9 @@ func parseWhisperX(raw []byte) ([]segment, error) {
 			// segment's own start/end are already bound by the checks above.
 			if w.Start == nil || !checkSegmentTime(*w.Start) {
 				continue
+			}
+			if seg.words == nil {
+				seg.words = make([]timeline.Word, 0, len(s.Words))
 			}
 			seg.words = append(seg.words, timeline.Word{W: w.Word, T: *w.Start})
 		}

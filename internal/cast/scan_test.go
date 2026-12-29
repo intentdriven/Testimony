@@ -145,6 +145,22 @@ func TestScanCastSkipsBlankLines(t *testing.T) {
 	}
 }
 
+func TestScanRejectsIncompleteEventAfterValidEvent(t *testing.T) {
+	const prefix = `{"version":3}
+[0.01,"o","previous"]
+`
+	for _, row := range []string{`[0,"o"]`, `[null,"o","x"]`, `[0,null,"x"]`, `[0,"o",null]`, `[0,"o","x",0]`} {
+		seen := 0
+		_, err := scanCast(strings.NewReader(prefix+row), "cast", nil, func(castEvent) error {
+			seen++
+			return nil
+		})
+		if seen != 1 || err == nil || !strings.Contains(err.Error(), "cast:3: malformed") {
+			t.Errorf("after %s, received %d events, error %v", row, seen, err)
+		}
+	}
+}
+
 func TestScanCastRefusals(t *testing.T) {
 	cases := []struct {
 		name string
@@ -271,6 +287,14 @@ func TestScanCastRefusesEmptyInput(t *testing.T) {
 	}
 }
 
+func TestScanCastAcceptsUnterminatedLineAtLimit(t *testing.T) {
+	src := io.MultiReader(strings.NewReader("{\"version\":2}\n"),
+		io.LimitReader(&repeater{chunk: []byte(strings.Repeat(" ", 65536))}, maxCastLine))
+	if _, err := scanCast(src, "cast", nil, nil); err != nil {
+		t.Fatalf("exactly %d bytes on final line: %v", maxCastLine, err)
+	}
+}
+
 func TestScanCastRefusesOverlongLine(t *testing.T) {
 	src := "{\"version\":2}\n[0,\"o\",\"" + strings.Repeat("x", maxCastLine) + "\"]\n"
 	_, err := scanCast(strings.NewReader(src), "cast", nil, func(castEvent) error { return nil })
@@ -295,6 +319,32 @@ func (r *repeater) Read(p []byte) (int, error) {
 	n := copy(p, r.chunk[r.off:])
 	r.off = (r.off + n) % len(r.chunk)
 	return n, nil
+}
+
+func TestScanCastCountsRawFileBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name, newline string
+		extra         int64
+	}{
+		{"CRLF one byte over", "\r\n", 1},
+		{"unterminated at limit", "\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := `{"version":2}` + tc.newline
+			// Pad with blank lines and a final run of spaces. This exercises
+			// the full file limit without retaining the entire input.
+			pad := &repeater{chunk: []byte(strings.Repeat(" ", 65536-len(tc.newline)) + tc.newline)}
+			size := int64(maxCastBytes) + tc.extra - int64(len(header))
+			src := io.MultiReader(strings.NewReader(header), io.LimitReader(pad, size))
+			_, err := scanCast(src, "cast", nil, nil)
+			if tc.extra == 0 && err != nil {
+				t.Fatalf("exactly %d bytes: %v", maxCastBytes, err)
+			}
+			if tc.extra > 0 && (err == nil || !strings.Contains(err.Error(), "exceeds")) {
+				t.Fatalf("want file size refusal, got %v", err)
+			}
+		})
+	}
 }
 
 func TestScanCastRefusesOverlongFile(t *testing.T) {

@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // shortWriteFile is an appendFile whose Write persists a prefix and then errors,
@@ -25,13 +29,6 @@ func (f *shortWriteFile) Seek(offset int64, whence int) (int64, error) {
 	return int64(len(f.buf)), nil
 }
 
-func (f *shortWriteFile) ReadAt(p []byte, off int64) (int, error) {
-	if off < 0 || off >= int64(len(f.buf)) {
-		return 0, io.EOF
-	}
-	return copy(p, f.buf[off:]), nil
-}
-
 func (f *shortWriteFile) Truncate(size int64) error {
 	f.buf = f.buf[:size]
 	return nil
@@ -46,31 +43,6 @@ func (f *shortWriteFile) Write(p []byte) (int, error) {
 	f.buf = append(f.buf, p...)
 	return len(p), nil
 }
-
-// failAfterWriter is a commitFile whose Write fails, recording whether the caller
-// truncated back to 0 *after* the failed write — the rollback writeRecords must
-// perform so a partial write never bricks a session JSONL file against its own
-// recovery. The post-write ordering matters: writeRecords also truncates to 0
-// before writing, so only a truncate that follows the write attempt proves the
-// rollback ran.
-type failAfterWriter struct {
-	wrote      bool
-	rolledBack bool
-}
-
-func (w *failAfterWriter) Write(p []byte) (int, error) {
-	w.wrote = true
-	return 0, errors.New("no space left on device")
-}
-
-func (w *failAfterWriter) Truncate(size int64) error {
-	if w.wrote && size == 0 {
-		w.rolledBack = true
-	}
-	return nil
-}
-
-func (w *failAfterWriter) Seek(offset int64, whence int) (int64, error) { return 0, nil }
 
 // TestWriteRecordRollsBackPartialWrite is the ENOSPC regression on the append
 // path (moved here from internal/review with the primitive it exercises): a short
@@ -110,21 +82,132 @@ func TestWriteRecordRollsBackPartialWrite(t *testing.T) {
 	}
 }
 
-// TestWriteRecordsRollsBackOnWriteError is the corrupt-on-failure regression for
-// the commit path (moved here from internal/analyze with the primitive it
-// exercises). writeRecords runs f.Truncate(0) before writing, so a short write
-// (ENOSPC) would otherwise leave a truncated JSON fragment that not only breaks
-// every reader but blocks the recovery path — the next ingest's guard errors on
-// the fragment before it can conclude the file is free to rewrite. It must roll
-// the file back to empty (parseable, re-ingestable) on any write error.
-func TestWriteRecordsRollsBackOnWriteError(t *testing.T) {
-	w := &failAfterWriter{}
-	err := writeRecords(w, [][]byte{[]byte(`{"id":"F-001"}`)})
-	if err == nil {
-		t.Fatal("writeRecords returned nil on a failing write; want the write error")
+// Exercise rollback against real files for both an initial and a replacement write.
+func TestCommitRecordsKeepsPriorFileOnWriteError(t *testing.T) {
+	// Restrict just the child process to a small file. The real file write
+	// fails partway through a replacement, as it would on a full disk.
+	if os.Getenv("TESTIMONY_LIMIT_RECORD_WRITE") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCommitRecordsKeepsPriorFileOnWriteError$")
+		cmd.Env = append(os.Environ(), "TESTIMONY_LIMIT_RECORD_WRITE=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("bounded write: %v\n%s", err, out)
+		}
+		return
 	}
-	if !w.rolledBack {
-		t.Fatal("writeRecords did not truncate back to empty after the failed write; a partial line would survive and brick re-ingest")
+	const prior = "{\"id\":\"F-001\"}\n"
+	dir, path := appendFixture(t, prior)
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	signal.Ignore(syscall.SIGXFSZ)
+	bounded := limit
+	bounded.Cur = 512
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &bounded); err != nil {
+		t.Fatal(err)
+	}
+	// The test process still needs to write its coverage data on exit.
+	defer func() {
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+			t.Errorf("restore file size limit: %v", err)
+		}
+	}()
+	for _, target := range []string{path, filepath.Join(dir, TestsFile)} {
+		err := CommitRecords(Commit{Path: target, Records: [][]byte{bytes.Repeat([]byte("x"), 2048)}})
+		if !errors.Is(err, syscall.EFBIG) {
+			t.Fatalf("expected a file size error, got %v", err)
+		}
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != prior {
+		t.Errorf("previous findings lost: %q, %v", b, err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Errorf("incomplete output left behind: %v, %v", files, err)
+	}
+}
+
+func TestGuardChecksDecisionsPastNormalReadLimit(t *testing.T) {
+	// A machine answer over the normal total can still be replaced. The
+	// same file with a verdict at the end must remain protected.
+	line := strings.Repeat(" ", 65535) + "\n"
+	pad := strings.Repeat(line, MaxJSONLBytes/len(line)+1)
+	for _, verdict := range []bool{false, true} {
+		input := io.Reader(strings.NewReader(pad))
+		if verdict {
+			input = io.MultiReader(input, strings.NewReader(`{"kind":"verdict","verdict":"unknown"}`))
+		}
+		held, err := HoldsRecordKind(input, FindingsFile, "verdict")
+		if err != nil || held != verdict {
+			t.Errorf("verdict present=%v: guard returned %v, %v", verdict, held, err)
+		}
+	}
+}
+
+func TestCommitRecordsPreservesOpenReaderSnapshot(t *testing.T) {
+	const prior = "first\nsecond\n"
+	_, path := appendFixture(t, prior)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := CommitRecords(Commit{Path: path, Records: [][]byte{[]byte("new")}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := io.ReadAll(f); err != nil || string(b) != prior {
+		t.Fatalf("open reader lost its snapshot: %q, %v", b, err)
+	}
+}
+
+func TestRecordWritersReopenAfterWaitingForReplacement(t *testing.T) {
+	for _, op := range []string{"append", "commit"} {
+		t.Run(op, func(t *testing.T) {
+			_, path := appendFixture(t, "first\n")
+			lock, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			check := func(r io.Reader) error {
+				got, err := io.ReadAll(r)
+				if err == nil && string(got) != "second\n" {
+					return fmt.Errorf("checked obsolete file %q", got)
+				}
+				return err
+			}
+			done := make(chan error, 1)
+			go func() {
+				if op == "append" {
+					done <- AppendRecord(Append{Path: path, Record: []byte("third"), Verify: check})
+				} else {
+					done <- CommitRecords(Commit{Path: path, Records: [][]byte{[]byte("third")}, Guard: check})
+				}
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("writer ignored the lock: %v", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			if err := WriteFileAtomicNoFollow(path, []byte("second\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := lock.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			want := "third\n"
+			if op == "append" {
+				want = "second\nthird\n"
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Fatalf("current records: %q, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -157,6 +240,32 @@ func TestAppendRecordFramesUnterminatedFile(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("framing wrong:\n got %q\nwant %q", got, want)
 	}
+}
+
+func TestAppendRecordChecksActualFraming(t *testing.T) {
+	rec := []byte(`{}`)
+	t.Run("already terminated at file limit", func(t *testing.T) {
+		block := strings.Repeat(" ", MaxJSONLLine-1) + "\n"
+		seed := strings.Repeat(block, MaxJSONLBytes/MaxJSONLLine)[len(rec)+1:]
+		_, path := appendFixture(t, seed)
+		if err := AppendRecord(Append{Path: path, Record: rec}); err != nil {
+			t.Fatalf("append exactly at file limit: %v", err)
+		}
+		got, err := ReadJSONL[any](path)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("records after append: %d, %v", len(got), err)
+		}
+	})
+	t.Run("unterminated at line limit", func(t *testing.T) {
+		seed := "{}" + strings.Repeat(" ", MaxJSONLLine-2)
+		_, path := appendFixture(t, seed)
+		if err := AppendRecord(Append{Path: path, Record: rec}); err == nil || !strings.Contains(err.Error(), "line limit") {
+			t.Errorf("want refusal to overrun previous line, got %v", err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != seed {
+			t.Errorf("previous record changed on refusal: %v", err)
+		}
+	})
 }
 
 // TestAppendRecordRefusesOversizedLine holds the appended record to
@@ -246,8 +355,7 @@ func TestAppendRecordVerifyRefusalWritesNothing(t *testing.T) {
 	}
 }
 
-// TestCommitRecordsReplacesContents is the happy path: the file is truncated and
-// rewritten as one record per line, whatever it held before.
+// TestCommitRecordsReplacesContents replaces any prior content with one record per line.
 func TestCommitRecordsReplacesContents(t *testing.T) {
 	_, path := appendFixture(t, "stale\nlines\nthat must go\n")
 	err := CommitRecords(Commit{

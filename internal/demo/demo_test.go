@@ -17,6 +17,31 @@ import (
 	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
+func TestDemoInstructionsMakeVoiceOptional(t *testing.T) {
+	const dir = "Alice's sessions/$trial"
+	var out bytes.Buffer
+	command := session.ShellPath("./Alice's tools/testimony")
+	printInstructions(&out, dir, ":8737", command)
+	arg := session.ShellPath(dir)
+	remaining := out.String()
+	for _, part := range []string{
+		DisplayURL(":8737"),
+		"Voice is optional",
+		"external recorder",
+		"Ctrl+C",
+		command + " transcribe -session " + arg + " -audio your-recording.m4a",
+		"skip transcription",
+		command + " merge -session " + arg,
+		command + " report -session " + arg,
+	} {
+		_, rest, found := strings.Cut(remaining, part)
+		if !found {
+			t.Fatalf("missing or out of order %q in instructions:\n%s", part, out.String())
+		}
+		remaining = rest
+	}
+}
+
 // captureStderr runs fn with os.Stderr redirected to a pipe and returns
 // everything it wrote there, so a test can assert on the operator-facing
 // signal the capture server emits (its clients post via sendBeacon, so stderr
@@ -354,13 +379,13 @@ func (f *shortWriteFile) Write(p []byte) (int, error) {
 // with no rollback, so the prefix survived.
 func TestAppendRecordsRollsBackPartialWrite(t *testing.T) {
 	f := &shortWriteFile{}
-	if err := appendRecords(f, [][]byte{[]byte(`{"t":1,"kind":"click"}`)}); err != nil {
+	if err := appendRecords(f, []byte(`{"t":1,"kind":"click"}`+"\n"), false); err != nil {
 		t.Fatalf("first append: %v", err)
 	}
 	good := string(f.buf)
 
 	f.fail = true
-	if err := appendRecords(f, [][]byte{[]byte(`{"t":2,"kind":"click"}`)}); err == nil {
+	if err := appendRecords(f, []byte(`{"t":2,"kind":"click"}`+"\n"), false); err == nil {
 		t.Fatalf("expected a write error on a full disk")
 	}
 	if string(f.buf) != good {
@@ -446,7 +471,7 @@ func TestRunBindFailureCreatesNoSessionDir(t *testing.T) {
 	}
 	defer ln.Close()
 	out := t.TempDir()
-	if err := Run(ln.Addr().String(), out); err == nil {
+	if err := Run(ln.Addr().String(), out, "testimony"); err == nil {
 		t.Fatal("Run on a taken port: want a bind error, got nil")
 	}
 	entries, err := os.ReadDir(out)
@@ -516,7 +541,7 @@ func TestRefusedCaptureWriteIsLogged(t *testing.T) {
 					t.Fatalf("status = %d, want %d", w.Code, c.code)
 				}
 			})
-			if want := "capture write refused"; !strings.Contains(stderr, want) {
+			if want := "testimony: demo capture write refused"; !strings.Contains(stderr, want) {
 				t.Errorf("refused write logged nothing; want %q on stderr, got %q", want, stderr)
 			}
 		})
@@ -783,7 +808,7 @@ func TestInteractionAcceptedWhenWrappedTotalUnderCap(t *testing.T) {
 	}
 }
 
-// TestIDGrowth pins idGrowth's boundaries against the real "ev-%03d" width it
+// TestIDGrowth pins timeline.EventIDGrowth's boundaries against the real "ev-%03d" width it
 // mirrors: zero for every ordinal the "%03d" padding already covers, then one
 // extra byte per extra decimal digit.
 func TestIDGrowth(t *testing.T) {
@@ -798,8 +823,8 @@ func TestIDGrowth(t *testing.T) {
 		999999999: 6,
 	}
 	for nth, want := range cases {
-		if got := idGrowth(nth); got != want {
-			t.Errorf("idGrowth(%d) = %d, want %d", nth, got, want)
+		if got := timeline.EventIDGrowth(nth); got != want {
+			t.Errorf("timeline.EventIDGrowth(%d) = %d, want %d", nth, got, want)
 		}
 	}
 }
@@ -821,7 +846,7 @@ func entryLenFor(t *testing.T, body string, t0 int64) int {
 	return n
 }
 
-// TestInteractionRefusedWhenIDGrowthPushesOverCap pins idGrowth's correction
+// TestInteractionRefusedWhenIDGrowthPushesOverCap pins timeline.EventIDGrowth's correction
 // to EncodedLen's own blind spot: EventEntry sizes every entry at its
 // "ev-001" placeholder width, but merge assigns the real, position-based id —
 // the same gap eventIDGrowthMargin closes for the per-record

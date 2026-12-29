@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -44,11 +45,11 @@ import (
 // assertion. Production never reassigns them.
 var stopGrace = 5 * time.Second
 
-// stopReapGrace bounds how long stopChild waits for the reaper after the
+// stopReapGrace bounds how long waitForStop waits for the reaper after the
 // escalation SIGKILL, mirroring recorders.go's probeKillGrace. A wedged capture
 // driver can defer even SIGKILL delivery indefinitely (the child is pinned in an
 // uninterruptible kernel wait), so an unbounded reap here would hang the whole
-// sequential shutdown on one bad recorder. A var only so tests can shrink it.
+// shutdown on one bad recorder. A var only so tests can shrink it.
 var stopReapGrace = 2 * time.Second
 
 // startupWindow bounds how soon after a recorder starts an exit is still
@@ -63,7 +64,7 @@ var startupWindow = 5 * time.Second
 // In production they are the real implementations.
 var (
 	notifyContext    = defaultNotifyContext
-	startRecordersFn = startRecorders
+	startRecordersFn func(string, []string, io.Writer) ([]*liveChild, error) // nil uses the real devices
 	bindDemoFn       = demo.Bind
 	serveDemoFn      = demo.ServeListener
 	shutdownDemoFn   = demo.Shutdown
@@ -80,6 +81,7 @@ func defaultNotifyContext() (context.Context, context.CancelFunc) {
 // Options configures one record run. Flag parsing lives in the CLI; Run takes
 // the resolved values.
 type Options struct {
+	Command     string    // shell command for the next steps, defaults to testimony
 	Out         string    // root directory for new session folders
 	App         string    // application under test
 	Participant string    // participant pseudonym
@@ -90,6 +92,39 @@ type Options struct {
 	Addr        string    // demo server listen address (with -demo)
 	GOOS        string    // runtime.GOOS override for tests; empty means real
 	Log         io.Writer // status sink; defaults to os.Stderr
+}
+
+// Keep the first failed status write across a multi-line update. A closed
+// output pipe must stop capture even when the final line would succeed.
+type captureLog struct {
+	out io.Writer
+	err error
+}
+
+func (l *captureLog) Write(p []byte) (int, error) {
+	if l.err != nil {
+		return 0, l.err
+	}
+	n, err := l.out.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	l.err = err
+	return n, err
+}
+
+// Keep recorder diagnoses in the returned error if the log cannot show them.
+func (l *captureLog) problem(msg string) {
+	if _, err := fmt.Fprintf(l, "\n%s\n", msg); err != nil {
+		l.err = errors.Join(err, errors.New(msg))
+	}
+}
+
+func (l *captureLog) failure(dir string) error {
+	if l.err == nil {
+		return nil
+	}
+	return fmt.Errorf("write recording status for session %s: %w", session.SafeText(dir), l.err)
 }
 
 // Run performs one managed capture session. It blocks until interrupted.
@@ -135,7 +170,22 @@ func Run(opts Options) error {
 		}
 	}
 
-	dir, err := session.Create(opts.Out, time.Now(), session.Manifest{
+	// Probe before anchoring the clock. Device enumeration can take longer
+	// than the report window, and a managed WAV starts at session time zero.
+	recorders, skips := plan(goos, opts.Video)
+	start := startRecordersFn
+	if start == nil {
+		devices, err := prepareDevices(opts.Out, recorders)
+		if err != nil {
+			if ln != nil {
+				ln.Close()
+			}
+			return err
+		}
+		start = devices.startRecorders
+	}
+
+	lock, err := session.Create(opts.Out, time.Now(), session.Manifest{
 		App:         app,
 		Commit:      opts.Commit,
 		Participant: participant,
@@ -147,9 +197,12 @@ func Run(opts Options) error {
 		}
 		return err
 	}
-	fmt.Fprintf(opts.Log, "testimony record — session started\n\n  session dir : %s\n", dir)
+	defer lock.Close()
+	dir := lock.Name()
+	log := &captureLog{out: opts.Log}
+	opts.Log = log
+	fmt.Fprintf(opts.Log, "testimony record — session started\n\n  session dir : %s\n", session.SafeText(dir))
 
-	recorders, skips := plan(goos, opts.Video)
 	for _, s := range skips {
 		fmt.Fprintf(opts.Log, "  skipped     : %s\n", s)
 	}
@@ -164,7 +217,12 @@ func Run(opts Options) error {
 	ctx, stop := notifyContext()
 	defer stop()
 
-	children, err := startRecordersFn(dir, recorders, opts.Log)
+	var children []*liveChild
+	if log.err != nil {
+		err = fmt.Errorf("write recording status: %w", log.err)
+	} else {
+		children, err = start(dir, recorders, opts.Log)
+	}
 	if err != nil {
 		if ln != nil {
 			ln.Close()
@@ -222,8 +280,13 @@ func Run(opts Options) error {
 	// Nothing is running to wait on (degraded platform, no demo): the session
 	// dir and manifest are written; print next steps and exit cleanly.
 	if !running {
-		fmt.Fprintf(opts.Log, "\n%s\n", nextCommands(dir, audioCaptured, capturePossible))
-		return nil
+		fmt.Fprintf(opts.Log, "\n%s\n", nextCommands(opts.Command, dir, audioCaptured, capturePossible))
+		return log.failure(dir)
+	}
+	if log.err != nil {
+		// The operator cannot see how to stop. Take the interrupt path
+		// immediately so every recorder gets to finalize its output.
+		stop()
 	}
 
 	var ctxEarly, ctxAtStartupOf map[*liveChild]bool
@@ -246,27 +309,12 @@ func Run(opts Options) error {
 		// mid-session stop (e.g. a device disconnect). Stop the rest and report
 		// actionably, letting the classifier decide the phrasing.
 		//
-		// The classification is sampled HERE, at the moment the exit is observed,
-		// and only used after the stopping work. Measuring it after stopAll
-		// charged the shutdown against the recorder's lifetime: stopAll blocks up
-		// to stopGrace per remaining child, which alone equals startupWindow, so a
-		// genuine TCC denial that failed in the first second was reported as an
-		// unexpected mid-session stop and the operator was sent looking for a
-		// device fault instead of the permission they had never granted.
-		//
-		// Every child's exit state is sampled via sampleEarlyExits, not just
-		// dead's: anyExit's channel is buffered to len(children), so a second
-		// self-exit sent before this select fired is already sitting there,
-		// unread, the instant this case runs. Both the exit itself and its
-		// start-up-window classification must be sampled now, before stopAll's
-		// SIGINT reaches the survivors: after that, a live recorder's own clean
-		// shutdown becomes indistinguishable from a dead one's self-exit, and
-		// stopAll's own wait — up to stopGrace per remaining child, which alone
-		// equals startupWindow — would charge the shutdown against a second
-		// early exit's classification exactly as it would have against dead's.
+		// The reaper measures each child's lifetime. Take the set of
+		// self-exits before signaling survivors, even when starting a
+		// sibling or shutting down the demo delays the diagnosis.
 		early, atStartupOf := sampleEarlyExits(children)
 		stopAll(children)
-		stopDemo(srv)
+		demoErr := stopDemo(srv)
 		// An early exit is reported the same way as a recorder that produced
 		// nothing (docs/reference/cli.md) — which includes validating what the
 		// OTHER recorders left behind and printing the next-command block. A
@@ -301,25 +349,25 @@ func Run(opts Options) error {
 			}
 		}
 		for _, p := range problems {
-			fmt.Fprintf(opts.Log, "\n%s\n", p)
+			log.problem(p)
 		}
 		// dead's own diagnosis is the error Run returns below; every other
 		// early-exited child gets the same honest diagnosis here instead,
 		// since only one classification can be the command's single exit
-		// error. atStartupOf[c] carries each child's pre-stopAll sampling, so
-		// this diagnosis is exactly as accurate as dead's own.
+		// error. Each child has its own elapsed time at exit.
 		for _, c := range children {
 			if c == dead || !early[c] {
 				continue
 			}
-			fmt.Fprintf(opts.Log, "\n%s\n", classifyRecorderExit(c.stream, c.err, c.stderr.tail(), atStartupOf[c]))
+			log.problem(classifyRecorderExit(c.stream, c.err, c.stderr.tail(), atStartupOf[c]))
 		}
-		fmt.Fprintf(opts.Log, "\n%s\n", nextCommands(dir, audioReady, capturePossible))
-		return errors.New(classifyRecorderExit(dead.stream, dead.err, dead.stderr.tail(), atStartupOf[dead]))
+		fmt.Fprintf(opts.Log, "\n%s\n", nextCommands(opts.Command, dir, audioReady, capturePossible))
+		recorderErr := errors.New(classifyRecorderExit(dead.stream, dead.err, dead.stderr.tail(), atStartupOf[dead]))
+		return errors.Join(recorderErr, demoErr, log.failure(dir))
 	}
 
 	stopAll(children)
-	stopDemo(srv)
+	demoErr := stopDemo(srv)
 
 	// Finalisation validates that each recorder actually left a usable artefact.
 	// A recorder blocked on its TCC prompt for the whole session finalises no
@@ -356,13 +404,13 @@ func Run(opts Options) error {
 		}
 	}
 	for _, p := range problems {
-		fmt.Fprintf(opts.Log, "\n%s\n", p)
+		log.problem(p)
 	}
-	fmt.Fprintf(opts.Log, "\n%s\n", nextCommands(dir, audioReady, capturePossible))
-	if len(problems) > 0 {
-		return errors.New("capture incomplete — see the messages above")
+	fmt.Fprintf(opts.Log, "\n%s\n", nextCommands(opts.Command, dir, audioReady, capturePossible))
+	if len(problems) > 0 && log.err == nil {
+		return errors.Join(errors.New("capture incomplete — see the messages above"), demoErr)
 	}
-	return nil
+	return errors.Join(demoErr, log.failure(dir))
 }
 
 // stopDemo stops the demo capture server, when one is running, through demo's
@@ -373,15 +421,16 @@ func Run(opts Options) error {
 // browser tab left `testimony record -demo` hanging on Ctrl+C instead of
 // finalising the session. That is the hang demo.Shutdown exists to prevent, and
 // it is only prevented where the helper is actually used.
-func stopDemo(srv *http.Server) {
+func stopDemo(srv *http.Server) error {
 	if srv == nil {
-		return
+		return nil
 	}
-	// The shutdown error is deliberately dropped: the two capture streams use
-	// direct O_APPEND writes, so records already accepted are durable whether the
-	// drain completed or the deadline forced a Close, and the session must still
-	// be finalised either way.
-	_ = shutdownDemoFn(srv)
+	// A stream close can report delayed write failures. Return them after
+	// checking the recorders so the operator gets both diagnoses.
+	if err := shutdownDemoFn(srv); err != nil {
+		return fmt.Errorf("finalize demo capture: %w", err)
+	}
+	return nil
 }
 
 // finaliseOutputs validates each stopped recorder's expected artefact and turns
@@ -429,61 +478,48 @@ func expectedOutput(dir, stream string) string {
 	return filepath.Join(dir, session.AudioFile)
 }
 
-// checkPlainOutput refuses an ffmpeg output path that already exists as anything
-// other than a regular file. ffmpeg is handed the path as a string and told to
-// overwrite it with -y, so it is the one write in this codebase that cannot go
-// through session.OpenFileNoFollow — and it follows a symlink at the final
-// component exactly as OpenFileNoFollow's doc comment warns. A session directory
-// is an exchange unit: a symlink pre-planted at sessions/<ts>/audio.wav would
-// silently redirect the whole recording outside the session, overwriting an
-// arbitrary file the operator never named. os.Lstat does not resolve the link,
-// so a symlink is reported with ModeSymlink set even when its target is missing.
-// An absent path is fine — that is the ordinary case, and ffmpeg creates it.
-func checkPlainOutput(path string) error {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to write %s: it is a symlink", path)
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("refusing to write %s: it is not a regular file", path)
-	}
-	return nil
+type captureDevices struct {
+	ffmpeg      string
+	screenIndex int
+	mics        []string
 }
 
-// startRecorders resolves the ffmpeg binary and device indices, then starts one
-// ffmpeg subprocess per requested stream, each in its own process group with
-// captured stderr. On darwin the streams are non-empty; elsewhere they are, so
-// this is a no-op returning no children.
-func startRecorders(dir string, streams []string, log io.Writer) ([]*liveChild, error) {
+func prepareDevices(root string, streams []string) (captureDevices, error) {
 	if len(streams) == 0 {
-		return nil, nil
+		return captureDevices{}, nil
+	}
+	// Check the requested destination before spending time on a device
+	// probe. Only the timestamped session itself must wait for the probe.
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return captureDevices{}, err
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg not found on PATH (needed to capture audio/screen): brew install ffmpeg")
+		return captureDevices{}, fmt.Errorf("ffmpeg not found on PATH (needed for recording). Choose local if offered by the Testimony installer or run brew install ffmpeg with Homebrew")
 	}
 	screenIndex, mics, err := probeDevices(ffmpeg, contains(streams, streamScreen))
 	if err != nil {
-		return nil, err
+		return captureDevices{}, err
 	}
+	return captureDevices{ffmpeg: ffmpeg, screenIndex: screenIndex, mics: mics}, nil
+}
+
+// startRecorders starts one ffmpeg process group per requested stream.
+func (d captureDevices) startRecorders(dir string, streams []string, log io.Writer) ([]*liveChild, error) {
 	// The microphone is captured via avfoundation ":default" (micArgs), so ffmpeg
 	// resolves the system default at capture time. Log the detected input roster
 	// so a virtual audio driver shadowing the real mic is visible before a session
 	// is recorded to silence.
-	if contains(streams, streamMicrophone) && len(mics) > 0 {
-		fmt.Fprint(log, formatAudioRoster(mics))
+	if contains(streams, streamMicrophone) && len(d.mics) > 0 {
+		if _, err := fmt.Fprint(log, formatAudioRoster(d.mics)); err != nil {
+			return nil, fmt.Errorf("write recording status: %w", err)
+		}
 	}
 
 	var children []*liveChild
 	for _, stream := range streams {
 		out := expectedOutput(dir, stream)
-		if err := checkPlainOutput(out); err != nil {
+		if _, err := session.CheckOutput(out); err != nil {
 			stopAll(children)
 			return nil, err
 		}
@@ -492,9 +528,9 @@ func startRecorders(dir string, streams []string, log io.Writer) ([]*liveChild, 
 		case streamMicrophone:
 			args = micArgs(out)
 		case streamScreen:
-			args = screenArgs(screenIndex, out)
+			args = screenArgs(d.screenIndex, out)
 		}
-		cmd := exec.Command(ffmpeg, args...)
+		cmd := exec.Command(d.ffmpeg, args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		buf := &lockedBuffer{}
 		cmd.Stderr = buf
@@ -537,7 +573,7 @@ func sampleEarlyExits(children []*liveChild) (early map[*liveChild]bool, atStart
 		select {
 		case <-c.done:
 			early[c] = true
-			atStartupOf[c] = time.Since(c.started) < startupWindow
+			atStartupOf[c] = c.elapsed < startupWindow
 		default:
 		}
 	}
@@ -561,11 +597,27 @@ func onlyManifest(dir string) bool {
 	return true
 }
 
-// stopAll finalises every recorder container in turn.
+// stopAll asks every recorder to finalize its container before waiting for any.
 func stopAll(children []*liveChild) {
+	stopRecorders(children, stopGrace)
+}
+
+func stopRecorders(children []*liveChild, grace time.Duration) {
+	var sent, stopped sync.WaitGroup
+	sent.Add(len(children))
+	stopped.Add(len(children))
 	for _, c := range children {
-		stopChild(c, stopGrace)
+		go func() {
+			defer stopped.Done()
+			_ = c.p.Signal(syscall.SIGINT)
+			// Signal returns after dispatch, independently of the child's exit.
+			// A slow dispatch must not consume another recorder's grace period.
+			sent.Done()
+			sent.Wait()
+			waitForStop(c, grace)
+		}()
 	}
+	stopped.Wait()
 }
 
 // printStatus reports what is recording and how to stop. The "say session
@@ -583,7 +635,11 @@ func printStatus(log io.Writer, recorders []string, demoOn bool, addr string, ru
 		fmt.Fprintf(log, "  demo url    : %s\n", demo.DisplayURL(addr))
 	}
 	if running {
-		fmt.Fprint(log, "\n  Say “session start” aloud, then think aloud while you work.\n")
+		if contains(recorders, streamMicrophone) {
+			fmt.Fprint(log, "\n  Say “session start” aloud, then think aloud while you work.\n")
+		} else {
+			fmt.Fprintln(log, "  Voice is optional. To include it, start an external recorder and say “session start” aloud.")
+		}
 		fmt.Fprint(log, "  Press Ctrl+C to stop.\n")
 	}
 }
@@ -601,30 +657,32 @@ func printStatus(log io.Writer, recorders []string, demoOn bool, addr string, ru
 // recorders) is not, since there is no permission prompt to grant there and
 // the operator would go looking for one that does not exist. Both cases can
 // still transcribe an external recording via -audio.
-func nextCommands(dir string, audioCaptured, capturePossible bool) string {
+func nextCommands(command, dir string, audioCaptured, capturePossible bool) string {
+	if command == "" {
+		command = "testimony"
+	}
+	prefix := "  " + command + " "
+	dir = session.ShellPath(dir)
 	lines := []string{"Next:"}
 	if audioCaptured {
-		lines = append(lines, "  testimony transcribe -session "+dir)
+		lines = append(lines, prefix+"transcribe -session "+dir)
+	} else {
+		if capturePossible {
+			lines = append(lines, "  No microphone recording. Check microphone access before you re-run record.")
+		} else {
+			lines = append(lines, "  Microphone capture is unavailable on this platform.")
+		}
+		lines = append(lines,
+			"  To include voice, replace your-recording.m4a with your external recording.",
+			prefix+"transcribe -session "+dir+" -audio your-recording.m4a",
+			"",
+			"  After transcription, or if you have captured interactions, run these commands.",
+		)
 	}
 	lines = append(lines,
-		"  testimony merge      -session "+dir,
-		"  testimony report     -session "+dir,
+		prefix+"merge      -session "+dir,
+		prefix+"report     -session "+dir,
 	)
-	if !audioCaptured && capturePossible {
-		lines = append(lines,
-			"",
-			"  transcribe needs audio, and this session has none — re-run record after granting",
-			"  the microphone permission, or transcribe an external recording:",
-			"  testimony transcribe -session "+dir+" -audio <your-recording.m4a>",
-		)
-	} else if !audioCaptured {
-		lines = append(lines,
-			"",
-			"  transcribe needs audio, and this session has none — this platform has no",
-			"  microphone capture; transcribe an external recording instead:",
-			"  testimony transcribe -session "+dir+" -audio <your-recording.m4a>",
-		)
-	}
 	return strings.Join(lines, "\n")
 }
 

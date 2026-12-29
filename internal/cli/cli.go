@@ -112,7 +112,7 @@ func Run(args []string) int {
 		if err := demo.CheckAddr(*addr); err != nil {
 			return usageErr(fmt.Errorf("demo: %w", err))
 		}
-		if err := demo.Run(*addr, *out); err != nil {
+		if err := demo.Run(*addr, *out, "testimony"); err != nil {
 			return fail(err)
 		}
 		return 0

@@ -16,7 +16,7 @@ func TestCreate(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 7, 17, 15, 30, 45, 0, time.UTC)
 
-	dir, err := Create(root, now, Manifest{
+	lock, err := Create(root, now, Manifest{
 		App:         "settings prototype",
 		Participant: "P1",
 		Tasks:       []string{"Find the save button"},
@@ -24,6 +24,8 @@ func TestCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	defer lock.Close()
+	dir := lock.Name()
 
 	// Directory is named from now, under outRoot.
 	wantBase := "2026-07-17_153045"
@@ -53,6 +55,26 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+func TestCreateRespectsParentThroughLink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.MkdirAll(filepath.Join(real, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("real/child", link); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := Create(link+"/..", time.Now(), Manifest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := LoadManifest(filepath.Join(real, filepath.Base(lock.Name()))); err != nil {
+		t.Errorf("missing session under physical parent: %v", err)
+	}
+}
+
 // TestCreateRefusesSameSecondCollision is the conflated-session regression: two
 // captures starting within the same wall-clock second derive the same
 // second-granularity directory name. Create must not silently reuse the first
@@ -62,12 +84,14 @@ func TestCreateRefusesSameSecondCollision(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 7, 17, 15, 30, 45, 0, time.UTC)
 
-	if _, err := Create(root, now, Manifest{App: "first"}); err != nil {
+	first, err := Create(root, now, Manifest{App: "first"})
+	if err != nil {
 		t.Fatalf("first Create: %v", err)
 	}
+	defer first.Close()
 	dir2, err := Create(root, now, Manifest{App: "second"})
 	if err == nil {
-		t.Fatalf("second Create reused existing dir %q; want refusal", dir2)
+		t.Fatalf("second Create reused existing dir %q; want refusal", dir2.Name())
 	}
 
 	// The first session's manifest must be intact, not overwritten by the second
@@ -103,10 +127,12 @@ func TestCreateRemovesDirOnManifestRefusal(t *testing.T) {
 
 	// An immediate retry at the same instant must succeed rather than hitting
 	// Create's own EEXIST collision guard against the removed directory.
-	dir, err := Create(root, now, Manifest{App: "retry"})
+	lock, err := Create(root, now, Manifest{App: "retry"})
 	if err != nil {
 		t.Fatalf("retry Create: %v", err)
 	}
+	defer lock.Close()
+	dir := lock.Name()
 	m, err := LoadManifest(dir)
 	if err != nil {
 		t.Fatalf("LoadManifest: %v", err)
@@ -190,10 +216,12 @@ func TestManifestT0RejectsPreEpochAnchor(t *testing.T) {
 // everything.
 func TestManifestT0AcceptsRecordedAnchor(t *testing.T) {
 	now := time.Date(2026, 7, 17, 15, 30, 45, 0, time.UTC)
-	dir, err := Create(t.TempDir(), now, Manifest{App: "settings prototype"})
+	lock, err := Create(t.TempDir(), now, Manifest{App: "settings prototype"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	defer lock.Close()
+	dir := lock.Name()
 	m, err := LoadManifest(dir)
 	if err != nil {
 		t.Fatalf("LoadManifest: %v", err)
@@ -388,7 +416,7 @@ func TestWriteJSONLRefusesOversizedTotal(t *testing.T) {
 }
 
 // TestWriteJSONLDoesNotEscapeHTML pins WriteJSONL's encoder to the same
-// non-escaping behaviour compactLine (demo's capture-side line canonicaliser)
+// non-escaping behavior the demo's capture-side JSON compaction
 // already has: JSONL artefacts are never embedded in HTML, so escaping <, >,
 // and & into six-byte \uXXXX sequences only inflates a persisted record —
 // against no benefit, since the escaped and literal forms decode identically —
@@ -421,14 +449,25 @@ func TestWriteJSONLDoesNotEscapeHTML(t *testing.T) {
 // byte count WriteJSONL's own check will make, or the guard could accept a
 // record WriteJSONL then refuses.
 func TestEncodedLenMatchesWriteJSONL(t *testing.T) {
-	v := map[string]string{"v": "<script>&tags</script>"}
+	checkMeasuredLine(t, map[string]string{"v": "<script>&tags</script>"})
+	checkMeasuredLine(t, struct{ Value measuredField }{Value: "short"})
+}
+
+type measuredField string
+
+func (*measuredField) MarshalJSON() ([]byte, error) {
+	return []byte(`"a longer field on disk"`), nil
+}
+
+func checkMeasuredLine[T any](t *testing.T, v T) {
+	t.Helper()
 	got, err := EncodedLen(v)
 	if err != nil {
 		t.Fatalf("EncodedLen: %v", err)
 	}
 
 	path := filepath.Join(t.TempDir(), TimelineFile)
-	if err := WriteJSONL(path, []map[string]string{v}); err != nil {
+	if err := WriteJSONL(path, []T{v}); err != nil {
 		t.Fatalf("WriteJSONL: %v", err)
 	}
 	raw, err := os.ReadFile(path)
@@ -811,5 +850,38 @@ func TestWriteFileAtomicNoFollowPreservesExistingMode(t *testing.T) {
 		if got := fi.Mode().Perm(); got != mode {
 			t.Fatalf("existing file's mode not preserved: got %o, want %o", got, mode)
 		}
+	}
+}
+
+// An open reader must keep its complete snapshot while the next merge publishes.
+func TestWriteJSONLReplacesSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), TimelineFile)
+	const prior = "{\"t\":1}\n"
+	if err := os.WriteFile(path, []byte(prior), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := OpenFileNoFollowRead(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := WriteJSONL(path, []map[string]int{{"t": 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bufio.NewReader(reader).ReadString('\n'); err != nil || got != prior {
+		t.Fatalf("previous reader got %q, %v, want %q", got, err, prior)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("replacement must keep mode 0600: %v, %v", info, err)
+	}
+}
+
+func TestWriteFileAtomicNoFollowRefusesFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), AudioOffsetFile)
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomicNoFollow(path, []byte("data"), 0o644); err == nil {
+		t.Fatal("replaced a FIFO with a regular file")
 	}
 }

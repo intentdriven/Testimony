@@ -16,7 +16,7 @@ func plan(goos string, video bool) (recorders []string, skips []string) {
 		return nil, []string{
 			"microphone capture is unavailable on this platform (macOS only for now)",
 			"screen capture is unavailable on this platform (macOS only for now)",
-			"record audio externally, then run: testimony transcribe -session DIR -audio FILE",
+			"use an external recorder for voice and transcribe with -audio",
 		}
 	}
 	recorders = []string{streamMicrophone}

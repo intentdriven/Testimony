@@ -20,7 +20,7 @@ import (
 // wedged CoreAudio/camera driver or a stuck TCC daemon can block the AVFoundation
 // query indefinitely, and probeDevices runs before the interrupt handler can stop
 // anything — so without a deadline a single bad device hangs `testimony record`
-// forever, with the session dir already created and nothing recording.
+// forever before a session can start.
 var deviceListTimeout = 15 * time.Second
 
 // probeKillGrace bounds how long probeDevices waits for the enumeration child to be

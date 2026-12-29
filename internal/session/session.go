@@ -28,6 +28,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -52,6 +53,7 @@ const (
 	AudioFile        = "audio.wav"
 	AudioOffsetFile  = "audio.offset.json"
 	ScreenFile       = "screen.mp4"
+	ScreenWebMFile   = "screen.webm"
 	RawEventsFile    = "events.rrweb.jsonl"
 	TerminalCastFile = "terminal.cast"
 	InteractionsFile = "interactions.jsonl"
@@ -63,36 +65,75 @@ const (
 	ReportFile       = "report.md"
 )
 
+// HasFile reports whether a session contains a regular file with this
+// name. A reference in a report must not follow a file outside the session.
+func HasFile(dir, name string) bool {
+	fi, err := os.Lstat(filepath.Join(dir, name))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// HasRecording reports whether a session has local media to reference
+// even when there is no saved timeline.
+func HasRecording(dir string) bool {
+	return HasFile(dir, AudioFile) || HasFile(dir, ScreenFile) || HasFile(dir, ScreenWebMFile)
+}
+
 // dirLayout is the timestamped session-directory name format, derived from
 // the capture start instant so the directory name and t0_epoch_ms agree.
 const dirLayout = "2006-01-02_150405"
 
+// PrepareRoot creates the parent directory for a new session.
+func PrepareRoot(root string) (string, error) {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	return ResolveDir(root)
+}
+
+// ResolveDir handles a directory like link/.. before joining filenames.
+// The filesystem visits the link first, whereas filepath.Join would
+// remove both components without consulting it.
+func ResolveDir(dir string) (string, error) {
+	if strings.Contains(filepath.ToSlash(dir)+"/", "/../") {
+		return filepath.EvalSymlinks(dir)
+	}
+	return dir, nil
+}
+
 // Create makes a fresh, timestamped session directory under outRoot and
 // writes its manifest. The directory name and m.T0EpochMS are both derived
 // from the single now instant, so t0 is a recorded fact rather than a
-// recollection; m.Session is set to the directory's base name. It returns the
-// created directory path. Both demo and record call this so the manifest is
-// written once, by one code path.
-func Create(outRoot string, now time.Time, m Manifest) (dir string, err error) {
-	if err := os.MkdirAll(outRoot, 0o755); err != nil {
-		return "", err
+// recollection. Close the returned directory after capture to release the
+// session lock. Its Name is the session path.
+func Create(outRoot string, now time.Time, m Manifest) (*os.File, error) {
+	outRoot, err := PrepareRoot(outRoot)
+	if err != nil {
+		return nil, err
 	}
-	dir = filepath.Join(outRoot, now.Format(dirLayout))
+	dir := filepath.Join(outRoot, now.Format(dirLayout))
 	// os.Mkdir (not MkdirAll) fails with EEXIST if the directory already exists,
 	// so two captures starting within the same second-granularity instant cannot
 	// silently resolve to — and share — one directory. Reusing it would clobber
 	// the first session's manifest (its t0 anchor) and conflate the two sessions'
 	// append-only streams and capture files.
 	if err := os.Mkdir(dir, 0o755); err != nil {
-		return "", err
+		return nil, err
+	}
+	// Lock before the manifest exists so no pipeline command can see a
+	// usable session until we hold the lock for both live streams.
+	lock, err := LockPipeline(dir)
+	if err != nil {
+		os.Remove(dir)
+		return nil, err
 	}
 	m.Session = filepath.Base(dir)
 	m.T0EpochMS = now.UnixMilli()
 	if err := SaveManifest(dir, m); err != nil {
+		lock.Close()
 		os.RemoveAll(dir)
-		return "", err
+		return nil, err
 	}
-	return dir, nil
+	return lock, nil
 }
 
 // ErrNoT0 reports a manifest that carries no usable capture anchor. It is
@@ -103,7 +144,7 @@ var ErrNoT0 = errors.New("manifest is missing t0_epoch_ms")
 
 // T0 returns the session's anchor instant in epoch milliseconds, or ErrNoT0
 // when the manifest carries none. Every caller that converts epoch-ms times to
-// session-relative ones — timeline.BuildEntries, transcribe's audio-offset
+// session-relative ones — timeline.Merge, transcribe's audio-offset
 // derivation — must obtain t0 through here rather than reading the field
 // directly.
 //
@@ -152,23 +193,12 @@ const maxManifestBytes = 1 << 20 // 1 MiB
 // LoadManifest reads manifest.json from dir.
 func LoadManifest(dir string) (Manifest, error) {
 	var m Manifest
-	// Read through the no-follow guard rather than os.ReadFile: manifest.json in
-	// an exchanged session is attacker-controllable, and a FIFO planted there
-	// would block os.ReadFile in open(2) for ever waiting for a writer, hanging
-	// any command that loads the manifest.
-	f, err := OpenFileNoFollowRead(filepath.Join(dir, ManifestFile))
-	if err != nil {
-		return m, fmt.Errorf("load manifest: %w", err)
-	}
-	defer f.Close()
-	// Read one byte past the cap so an over-large manifest is refused as too big
-	// rather than silently truncated and then misreported as malformed JSON.
-	b, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
-	if err != nil {
-		return m, fmt.Errorf("load manifest: %w", err)
-	}
-	if len(b) > maxManifestBytes {
+	b, err := ReadFileNoFollow(filepath.Join(dir, ManifestFile), maxManifestBytes)
+	if errors.Is(err, ErrFileTooLarge) {
 		return m, fmt.Errorf("load manifest: %s exceeds %d bytes; refusing to read", ManifestFile, maxManifestBytes)
+	}
+	if err != nil {
+		return m, fmt.Errorf("load manifest: %w", err)
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
 		return m, fmt.Errorf("parse manifest: %w", err)
@@ -220,13 +250,13 @@ func SaveManifest(dir string, m Manifest) error {
 // verb ("read"/"write") is woven into the refusal messages so they name the
 // direction; OpenFileNoFollow keeps verb="write" verbatim so callers and tests
 // that assert "refusing to write ..." are undisturbed.
-func openNoFollow(path string, flag int, perm os.FileMode, verb string) (*os.File, error) {
+func openNoFollow(path string, flag int, perm os.FileMode, verb string) (*os.File, int64, error) {
 	f, err := os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, perm)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("refusing to %s %s: it is a symlink", verb, path)
+			return nil, 0, fmt.Errorf("refusing to %s %s: it is a symlink", verb, path)
 		}
-		return nil, err
+		return nil, 0, err
 	}
 	// Stat the descriptor rather than the path, so the answer describes the file
 	// that was actually opened and cannot be swapped between the check and the
@@ -234,13 +264,13 @@ func openNoFollow(path string, flag int, perm os.FileMode, verb string) (*os.Fil
 	fi, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, 0, err
 	}
 	if !fi.Mode().IsRegular() {
 		f.Close()
-		return nil, fmt.Errorf("refusing to %s %s: it is not a regular file", verb, path)
+		return nil, 0, fmt.Errorf("refusing to %s %s: it is not a regular file", verb, path)
 	}
-	return f, nil
+	return f, max(0, fi.Size()), nil
 }
 
 // OpenFileNoFollow opens path for writing under the shared openNoFollow guard,
@@ -248,7 +278,8 @@ func openNoFollow(path string, flag int, perm os.FileMode, verb string) (*os.Fil
 // threat model). Callers pass the usual O_CREATE/O_TRUNC/O_APPEND/O_WRONLY set;
 // O_NOFOLLOW and O_NONBLOCK are added by the guard.
 func OpenFileNoFollow(path string, flag int, perm os.FileMode) (*os.File, error) {
-	return openNoFollow(path, flag, perm, "write")
+	f, _, err := openNoFollow(path, flag, perm, "write")
+	return f, err
 }
 
 // OpenFileNoFollowRead opens path read-only under the same guard, so the read
@@ -259,7 +290,34 @@ func OpenFileNoFollow(path string, flag int, perm os.FileMode) (*os.File, error)
 // followed out of the session directory. The caller owns the returned file and
 // must Close it.
 func OpenFileNoFollowRead(path string) (*os.File, error) {
-	return openNoFollow(path, os.O_RDONLY, 0, "read")
+	f, _, err := openNoFollow(path, os.O_RDONLY, 0, "read")
+	return f, err
+}
+
+// ErrFileTooLarge means ReadFileNoFollow refused a file over the given limit.
+var ErrFileTooLarge = errors.New("file exceeds read limit")
+
+// ReadFileNoFollow reads at most limit bytes from a regular file. Reserve
+// space for ReadFrom's EOF probe using the size from the open descriptor.
+// Reading one byte past the cap still detects growth after the size check.
+func ReadFileNoFollow(path string, limit int) ([]byte, error) {
+	f, size, err := openNoFollow(path, os.O_RDONLY, 0, "read")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if size > int64(limit) {
+		return nil, ErrFileTooLarge
+	}
+	var b bytes.Buffer
+	b.Grow(int(size) + bytes.MinRead)
+	if _, err := b.ReadFrom(io.LimitReader(f, int64(limit)+1)); err != nil {
+		return nil, err
+	}
+	if b.Len() > limit {
+		return nil, ErrFileTooLarge
+	}
+	return b.Bytes(), nil
 }
 
 // WriteFileNoFollow is os.WriteFile that refuses to follow a symlink at path
@@ -290,31 +348,80 @@ func WriteFileNoFollow(path string, data []byte, perm os.FileMode) error {
 // the name); the temp file is created fresh in the same directory, so the
 // rename never crosses a filesystem.
 //
-// Permission semantics: a NEW file is created with perm filtered by the
-// process umask, exactly as WriteFileNoFollow's open(2) would create it; an
-// EXISTING regular file's own mode is preserved exactly across the
-// replacement (applied with fchmod on the temp file, which the umask does not
-// filter), so an operator-tightened sidecar stays tightened and a
-// deliberately widened one is not silently narrowed. Two deliberate
-// differences from a truncating open, both inherent to rename-into-place: a
-// read-only target is replaced (rename consults the directory's permissions,
-// not the file's), and a crash between create and rename can leave a
-// dot-prefixed ".<name>.tmp-*" file behind — nothing reads it, and the next
-// successful write does not depend on it. Temp names carry a random suffix so
-// an attacker who can write the directory cannot pre-plant the whole name
-// space and deterministically block the write (O_EXCL already stops
-// write-through).
+// New files respect the umask. An existing regular file must be writable
+// and retains its permissions across the replacement.
 func WriteFileAtomicNoFollow(path string, data []byte, perm os.FileMode) error {
-	priorPerm, havePrior := os.FileMode(0), false
-	if fi, err := os.Lstat(path); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to write %s: it is a symlink", path)
-		}
-		if fi.Mode().IsRegular() {
-			priorPerm, havePrior = fi.Mode().Perm(), true
-		}
+	return writeAtomic(path, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteStringAtomicNoFollow applies the same checks as WriteFileAtomicNoFollow
+// to rendered documents without copying them into a byte slice.
+func WriteStringAtomicNoFollow(path, data string, perm os.FileMode) error {
+	return writeAtomic(path, perm, func(w io.Writer) error {
+		_, err := io.WriteString(w, data)
+		return err
+	})
+}
+
+// LockPipeline serializes capture, import, transcribe, merge and first
+// creation of a record file. Lock the stable directory because outputs
+// can be replaced. Closing the returned descriptor releases the lock.
+func LockPipeline(dir string) (*os.File, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
 	}
-	dir, base := filepath.Dir(path), filepath.Base(path)
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("session is busy: wait for the current command to finish and try again")
+		}
+		return nil, fmt.Errorf("lock session: %w", err)
+	}
+	return f, nil
+}
+
+// CheckOutput checks whether a session file may be replaced, without
+// truncating it. A missing destination returns nil. A directory-level rename
+// must respect a read-only recording just as a direct write does.
+func CheckOutput(path string) (os.FileInfo, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing to write %s: it is a symlink", path)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing to write %s: it is not a regular file", path)
+	}
+	if fi.Mode().Perm()&0o222 == 0 {
+		return nil, fmt.Errorf("refusing to write %s: it is read-only", path)
+	}
+	f, err := OpenFileNoFollow(path, os.O_WRONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	return fi, f.Close()
+}
+
+// writeAtomic stages a stream beside its destination so a failed encode,
+// write or close cannot expose a partial replacement to another reader.
+func writeAtomic(path string, perm os.FileMode, write func(io.Writer) error) error {
+	prior, err := CheckOutput(path)
+	if err != nil {
+		return err
+	}
+	if prior != nil {
+		perm = 0o600
+	}
+	dir := filepath.Dir(path)
 	var f *os.File
 	var tmp string
 	for i := 0; ; i++ {
@@ -322,7 +429,8 @@ func WriteFileAtomicNoFollow(path string, data []byte, perm os.FileMode) error {
 		if _, err := rand.Read(rnd[:]); err != nil {
 			return err
 		}
-		tmp = filepath.Join(dir, fmt.Sprintf(".%s.tmp-%x", base, rnd))
+		// A valid destination can already be at the filename length limit.
+		tmp = filepath.Join(dir, fmt.Sprintf(".testimony.tmp-%x", rnd))
 		var err error
 		f, err = os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 		if err == nil {
@@ -332,32 +440,21 @@ func WriteFileAtomicNoFollow(path string, data []byte, perm os.FileMode) error {
 			return err
 		}
 	}
-	cleanup := func() {
+	defer os.Remove(tmp)
+	if err := write(f); err != nil {
 		f.Close()
-		os.Remove(tmp)
+		return err
 	}
-	if havePrior {
-		if err := f.Chmod(priorPerm); err != nil {
-			cleanup()
+	if prior != nil {
+		if err := f.Chmod(prior.Mode().Perm()); err != nil {
+			f.Close()
 			return err
 		}
 	}
-	if _, err := f.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	// Close before rename, and surface the Close error: a filesystem that
-	// defers write-back errors to close would otherwise rename a corrupt temp
-	// file into place (see WriteJSONL's identical stance).
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return os.Rename(tmp, path)
 }
 
 // SafeText neutralises untrusted text before it is written into a human-facing
@@ -379,24 +476,80 @@ func WriteFileAtomicNoFollow(path string, data []byte, perm os.FileMode) error {
 // therefore cannot inject headings, terminal control sequences, extra lines,
 // reordered glyphs, or invisibly-smuggled text. Ordinary text is unchanged.
 func SafeText(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\t':
-			return ' '
-		case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
-			return -1
-		// Every format character, plus the line and paragraph separators (Zl/Zp,
-		// outside Cf): the category test subsumes the Bidi_Control enumeration and
-		// closes the invisible-Cf residue in one predicate, so no member can be
-		// left out to do the reordering or smuggling the rest are stripped to
-		// prevent.
-		case unicode.Is(unicode.Cf, r),
-			r == 0x2028 || r == 0x2029: // line / paragraph separator
-			return -1
-		default:
-			return r
+	return safeText(s, false)
+}
+
+func safeText(s string, keepLines bool) string {
+	// Ordinary ASCII needs neither a rune mapping nor a Unicode table lookup.
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= ' ' && c < 0x7f) || (keepLines && c == '\n') {
+			continue
 		}
-	}, s)
+		return strings.Map(func(r rune) rune {
+			if keepLines && r == '\n' {
+				return r
+			}
+			return safeRune(r)
+		}, s)
+	}
+	return s
+}
+
+func safeRune(r rune) rune {
+	switch {
+	case r == '\t':
+		return ' '
+	case r < 0x20, r >= 0x7f && r <= 0x9f:
+		return -1
+	case r >= 0xa0 && (unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029):
+		// Format controls (including bidi) and line/paragraph separators.
+		return -1
+	default:
+		return r
+	}
+}
+
+// ShellPath formats a session directory as a single POSIX shell argument.
+// Keep ordinary paths readable. A path that cannot be printed faithfully
+// needs manual substitution, never a command for a different directory.
+func ShellPath(path string) string {
+	if path == "" || SafeText(path) != path {
+		return "SESSION_DIR"
+	}
+	// Quoting protects shell syntax, but a leading dash still looks like
+	// an option to commands that receive the resulting argument.
+	if strings.HasPrefix(path, "-") {
+		path = "./" + path
+	}
+	for _, r := range path {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("/._-", r)) {
+			return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+		}
+	}
+	return path
+}
+
+// TimelineReadError suggests a merge only when the timeline is missing.
+// A damaged or unreadable timeline needs its own diagnostic instead.
+func TimelineReadError(dir string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("read timeline (run `testimony merge -session %s` first): %w", ShellPath(dir), err)
+	}
+	return fmt.Errorf("read timeline: %w", err)
+}
+
+// RequestSessionName keeps a generated session ID copyable from raw Markdown.
+// Its underscore is inside a word. Other manifest values use full inline escaping.
+func RequestSessionName(name string) string {
+	if _, err := time.Parse(dirLayout, name); err == nil {
+		return name
+	}
+	if display := SafeInline(name); strings.TrimSpace(display) != "" {
+		return display
+	}
+	return "(none)"
 }
 
 // SafeInline renders untrusted text inert for a Markdown INLINE context:
@@ -414,14 +567,27 @@ func SafeText(s string) string {
 func SafeInline(s string) string {
 	s = SafeText(s)
 	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch r {
+	start := 0
+	// All Markdown triggers are single bytes. Copy runs between them only
+	// once the first escape is needed.
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
 		case '\\', '`', '*', '_', '[', ']', '(', ')', '!', '<', '>', '~':
-			b.WriteByte('\\')
+		default:
+			continue
 		}
-		b.WriteRune(r)
+		if start == 0 {
+			b.Grow(len(s) + 1)
+		}
+		b.WriteString(s[start:i])
+		b.WriteByte('\\')
+		b.WriteByte(s[i])
+		start = i + 1
 	}
+	if start == 0 {
+		return s
+	}
+	b.WriteString(s[start:])
 	return b.String()
 }
 
@@ -446,7 +612,12 @@ func SafeInline(s string) string {
 // flag, echoed on the success line, and then rendered as "not recorded" in the
 // report — the tool contradicting itself about what it had just stored.
 func CodeRendersEmpty(s string) bool {
-	return strings.TrimSpace(strings.ReplaceAll(SafeText(s), "`", "")) == ""
+	for _, r := range s {
+		if r = safeRune(r); r >= 0 && r != '`' && !unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // SafeTextLines applies SafeText to s one line at a time, preserving the
@@ -459,11 +630,7 @@ func CodeRendersEmpty(s string) bool {
 // SafeText strips \r within a line, so no line can reintroduce a carriage
 // return to overwrite what precedes it.
 func SafeTextLines(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = SafeText(l)
-	}
-	return strings.Join(lines, "\n")
+	return safeText(s, true)
 }
 
 // MaxJSONLLine is the largest single JSONL record the readers accept. It is the
@@ -502,7 +669,7 @@ const MaxAnswerBytes = 16 << 20 // 16 MiB
 // encoders are, so a size measured against it predicts what WriteJSONL will
 // later check and write. HTML escaping is disabled: JSONL artefacts are never
 // embedded in HTML, and escaping turns a literal <, >, or & into a six-byte
-// \uXXXX sequence — inflation compactLine (the capture-side line canonicaliser)
+// \uXXXX sequence — inflation the capture-side JSON compaction
 // never applies, so a record sized against an escaping encoder could pass a
 // capture-time guard and still be rejected once WriteJSONL re-encodes it.
 func jsonlEncoder(w io.Writer) *json.Encoder {
@@ -511,61 +678,204 @@ func jsonlEncoder(w io.Writer) *json.Encoder {
 	return enc
 }
 
+// jsonlLine counts the encoder's bytes without keeping another copy. A nil
+// destination measures only. When writing, stop forwarding bytes as soon as
+// the current budget is exceeded, but count the entire line for diagnostics.
+// The staged file is discarded on any overrun.
+type jsonlLine struct {
+	dst         io.Writer
+	size, limit int
+}
+
+func (line *jsonlLine) Write(p []byte) (int, error) {
+	line.size += len(p)
+	if line.dst == nil || line.size > line.limit {
+		return len(p), nil
+	}
+	return line.dst.Write(p)
+}
+
 // EncodedLen returns the byte length WriteJSONL would give v as one JSONL
 // line, including its terminating newline. It exists so a capture-time guard
 // can check a value it is about to hand to a later WriteJSONL call — such as
 // the timeline entry a captured interaction or utterance will become at merge
-// — against the same measurement WriteJSONL's own pre-flight pass makes,
+// — against the same measurement WriteJSONL makes,
 // rather than against the differently-shaped record it received.
-func EncodedLen(v any) (int, error) {
-	var buf bytes.Buffer
-	if err := jsonlEncoder(&buf).Encode(v); err != nil {
+func EncodedLen[T any](v T) (int, error) {
+	var line jsonlLine
+	// Match WriteJSONL's addressable row, including any field that
+	// implements MarshalJSON or MarshalText only on its pointer type.
+	if err := jsonlEncoder(&line).Encode(&v); err != nil {
 		return 0, err
 	}
-	return buf.Len(), nil
+	return line.size, nil
+}
+
+// NewJSONLSizer returns an EncodedLen equivalent for a sequence of rows.
+// Reuse the encoder, counting writer and addressable value within one pass.
+func NewJSONLSizer[T any]() func(T) (int, error) {
+	var line jsonlLine
+	var row T
+	enc := jsonlEncoder(&line)
+	return func(v T) (int, error) {
+		row = v
+		line.size = 0
+		if err := enc.Encode(&row); err != nil {
+			return 0, err
+		}
+		return line.size, nil
+	}
+}
+
+// NewLineScanner applies the raw file and line limits used by session
+// readers, including the cast importer. ScanLines removes CRLF and can
+// return an unterminated last line. Count the actual bytes consumed in
+// both cases, with one lookahead byte to distinguish EOF at the limit.
+// A zero file limit is for streaming re-ingest guards only.
+func NewLineScanner(r io.Reader, lineLimit, fileLimit int) *bufio.Scanner {
+	return newLineScanner(r, lineLimit, fileLimit, 64<<10)
+}
+
+func newLineScanner(r io.Reader, lineLimit, fileLimit, initial int) *bufio.Scanner {
+	if fileLimit > 0 {
+		r = io.LimitReader(r, int64(fileLimit)+1)
+	}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, min(initial, lineLimit+1)), lineLimit+1)
+	var total, lines int
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n, token, err := bufio.ScanLines(data, atEOF)
+		if n > lineLimit {
+			return 0, nil, bufio.ErrTooLong
+		}
+		if fileLimit > 0 && n > 0 {
+			lines++
+			total += n
+			if total > fileLimit {
+				return 0, nil, fmt.Errorf("exceeds %d bytes across %d lines; refusing to read", fileLimit, lines)
+			}
+		}
+		return n, token, err
+	})
+	return sc
 }
 
 // ReadJSONL decodes a JSON-Lines file into a slice of T. Blank lines are
 // skipped. A missing file is an error; an empty file yields an empty slice.
 func ReadJSONL[T any](path string) ([]T, error) {
+	return readJSONL[T](path, false, nil)
+}
+
+// ReadPlainJSONL reads plain records with no JSON or text unmarshal
+// methods, including on nested fields. A malformed row may be decoded
+// twice to preserve the diagnostic. For other types use ReadJSONL.
+func ReadPlainJSONL[T any](path string) ([]T, error) {
+	return readJSONL[T](path, true, nil)
+}
+
+// ScanPlainJSONL decodes into the same row for each nonblank line. The
+// callback gets the one-based record number and must reset row for the
+// next decode. It may reuse storage, such as a cleared payload map.
+func ScanPlainJSONL[T any](path string, visit func(*T, int)) error {
+	_, err := readJSONL(path, true, func(row *T, n int, _, _ int64) { visit(row, n) })
+	return err
+}
+
+// MapPlainJSONL converts each decoded row as it arrives. Use this when
+// retaining the input slice as well as its converted form would duplicate
+// an entire file in memory. Like ScanPlainJSONL, the callback receives a
+// one-based ordinal and resets the row for the next decode.
+func MapPlainJSONL[T, U any](path string, convert func(*T, int) U) ([]U, error) {
+	var out []U
+	_, err := readJSONL(path, true, func(row *T, n int, size, sampled int64) {
+		out = appendRow(out, convert(row, n), size, sampled)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func appendRow[T any](out []T, row T, size, sampled int64) []T {
+	// Use the running average only when growth is necessary. Bound
+	// each growth step so a few large pastes after many short events
+	// cannot inflate the estimate for the entire file. Cap the extra
+	// slots, not the total, or large streams revert to repeated copying.
+	if len(out) == cap(out) && len(out) >= 512 {
+		estimate := min(size*int64(len(out)+1)/sampled, int64(len(out))*4, int64(len(out))+(64<<10))
+		if estimate > int64(cap(out)) {
+			out = slices.Grow(out, int(estimate)-len(out))
+		}
+	}
+	return append(out, row)
+}
+
+func readJSONL[T any](path string, plain bool, visit func(*T, int, int64, int64)) ([]T, error) {
 	// Open through the no-follow guard rather than os.Open: a session's JSONL
 	// artefacts are attacker-controllable when the session was exchanged, and a
 	// FIFO planted at one would block os.Open in open(2) for ever waiting for a
 	// writer, hanging merge, report, or analyze on a session merely received.
-	f, err := OpenFileNoFollowRead(path)
+	f, size, err := openNoFollow(path, os.O_RDONLY, 0, "read")
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
 	var out []T
-	var total int64
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), MaxJSONLLine)
-	line := 0
+	var dst *T
+	if visit != nil {
+		dst = new(T)
+	}
+	size = min(size, MaxJSONLBytes)
+	sc := newLineScanner(f, MaxJSONLLine, MaxJSONLBytes, int(min(size+1, 64<<10)))
+	var sampled int64
+	var input *bytes.Reader
+	var decoder *json.Decoder
+	line, ordinal := 0, 0
 	for sc.Scan() {
 		line++
 		raw := sc.Bytes()
-		// Counted before the blank-line skip so a file padded with blank lines
-		// past the cap is refused rather than scanned past forever. bufio.ScanLines
-		// strips a trailing \r along with the \n, so a CRLF file is undercounted by
-		// one byte per line against what is actually on disk — benign here, since
-		// the extra byte is never itself decoded or retained.
-		total += int64(len(raw)) + 1
-		if total > MaxJSONLBytes {
-			return nil, fmt.Errorf("%s: exceeds %d bytes across %d lines; refusing to read", path, MaxJSONLBytes, line)
-		}
+		sampled += int64(len(raw)) + 1
 		// Skip blank lines, including whitespace-only ones (as may appear in a
 		// hand-edited or exchanged session), matching analyze.Load so the two
 		// JSONL readers agree on what counts as blank.
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-		var v T
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return nil, fmt.Errorf("%s:%d: %w", path, line, err)
+		ordinal++
+		var zero T
+		if visit == nil {
+			out = appendRow(out, zero, size, sampled)
+			dst = &out[len(out)-1]
 		}
-		out = append(out, v)
+		// Reuse a decoder only for runs of short rows. Keep large
+		// records in the scanner buffer to avoid holding a second copy.
+		decoded := false
+		if reuseShortRowDecoder && plain && ordinal > 16 && len(raw) <= 512 {
+			if decoder == nil {
+				input = new(bytes.Reader)
+				decoder = json.NewDecoder(input)
+			}
+			// Keep leading space for offsets, but leave no trailing
+			// whitespace buffered for the next row. A successful Decode
+			// alone does not rule out a second value on the same line.
+			trimmed := bytes.TrimRight(raw, " \t\r\n")
+			input.Reset(trimmed)
+			start := decoder.InputOffset()
+			decoded = decoder.Decode(dst) == nil && decoder.InputOffset()-start == int64(len(trimmed))
+			if !decoded {
+				*dst = zero
+				decoder = nil
+			}
+		}
+		if !decoded {
+			if err := json.Unmarshal(raw, dst); err != nil {
+				return nil, fmt.Errorf("%s:%d: %w", path, line, err)
+			}
+		}
+		if visit != nil {
+			visit(dst, ordinal, size, sampled)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -573,89 +883,56 @@ func ReadJSONL[T any](path string) ([]T, error) {
 	return out, nil
 }
 
+// Batch writes to a staged file without reserving a large buffer for
+// ordinary short transcripts or small review queues.
+func recordBuffer(dst io.Writer, rows int) *bufio.Writer {
+	if rows >= 512 {
+		return bufio.NewWriterSize(dst, 64<<10)
+	}
+	return bufio.NewWriter(dst)
+}
+
 // WriteJSONL writes each value as one JSON line to path. It refuses to follow a
 // symlink at path (see OpenFileNoFollow) so writing a session artefact — even
 // from an untrusted, downloaded session directory — cannot be redirected to an
 // arbitrary file outside the session.
 //
-// It also holds its two callers — transcribe (transcript.jsonl) and merge
-// (timeline.jsonl) — to the read-side invariants ReadJSONL enforces: without
-// the checks below, either could persist a record longer than MaxJSONLLine, or
-// a set totalling more than MaxJSONLBytes, that ReadJSONL can never scan back,
-// report success, and leave the operator with an artefact its own reader — and
-// every later merge, report, and analyze run over that session — refuses
-// whole. The whole set is measured before the file is opened, so a refusal
-// neither truncates an existing artefact nor leaves a prefix of the new one
-// behind, matching the all-or-nothing stance of analyze.Ingest and
-// demo.appendRecords. That costs a second encoding pass over records that are
-// small structs; a durably unreadable session is the worse trade.
-//
-// findings.jsonl and tests.jsonl never pass through here: they hold a machine
-// record plus appended human records, so they are written through the locked
-// descriptors of CommitRecords (a whole-file replacement, guarded) and
-// AppendRecord (one appended line) instead, and neither can share this
-// pre-flight. Both give their write path the matching MaxJSONLLine/MaxJSONLBytes
-// checks their readers enforce — the commit side via its caller's own
-// oversized-record pass, the append side via AppendRecord's stat-then-append
-// check.
+// The transcript and timeline must fit the limits ReadJSONL enforces.
+// Encode each record once, measuring its newline as part of the line. Only
+// publish the staged file after every record fits and the final flush succeeds.
+// Files with human decisions instead use CommitRecords and AppendRecord under
+// their shared lock.
 func WriteJSONL[T any](path string, values []T) error {
-	// Encode into one reusable buffer so the pre-flight pass holds a single
-	// record, not the whole file, in memory.
-	var buf bytes.Buffer
-	check := jsonlEncoder(&buf)
-	var total int64
-	for i, v := range values {
-		buf.Reset()
-		if err := check.Encode(v); err != nil {
-			return err
-		}
-		// Encode's output already ends in the newline, and that newline counts:
-		// ReadJSONL's bufio.Scanner buffer caps at MaxJSONLLine bytes and must
-		// hold the record *and* its terminator to find the line end, so a record
-		// is readable when its bytes including the newline fit within the limit —
-		// one byte less payload than the constant's face value. demo's
-		// tooLongForJSONL draws the boundary on the same side for the record it
-		// receives, but merge later re-frames that record into a timeline entry
-		// (see timeline.EventEntry / SpeechEntry) that this same check applies to
-		// again — the capture guards call those builders and EncodedLen so a
-		// record accepted at capture time is guaranteed to still fit once wrapped.
-		if buf.Len() > MaxJSONLLine {
-			// 1-based, and named as a line of the file being written: the caller's
-			// slice is already merged and time-sorted, so a 0-based slice index
-			// pointed the operator at nothing they could count to — "record 0" is
-			// no line of any file, and no line of the source transcript either.
-			return fmt.Errorf("%s: line %d of the output encodes to %d bytes, over the %d-byte JSONL line limit", path, i+1, buf.Len(), MaxJSONLLine)
-		}
-		total += int64(buf.Len())
-		if total > MaxJSONLBytes {
-			// Same write-before-read stance as MaxJSONLLine's check above and
-			// SaveManifest's own cap: refuse before opening the file rather than
-			// persist a timeline.jsonl or transcript.jsonl that ReadJSONL's matching
-			// total-size cap would then refuse to read back.
-			return fmt.Errorf("%s: output would be %d bytes across %d lines, over the %d-byte JSONL file limit ReadJSONL enforces; refusing to write a session no command could read back", path, total, i+1, MaxJSONLBytes)
-		}
-	}
+	i := 0
+	return WriteJSONLRows(path, len(values), func() *T {
+		row := &values[i]
+		i++
+		return row
+	})
+}
 
-	f, err := OpenFileNoFollow(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-
-	w := bufio.NewWriter(f)
-	enc := jsonlEncoder(w)
-	for _, v := range values {
-		if err := enc.Encode(v); err != nil {
-			f.Close()
-			return err
+// WriteJSONLRows writes exactly count rows with the same checks and atomic
+// publication as WriteJSONL. The producer can reuse the row on the next call.
+func WriteJSONLRows[T any](path string, count int, next func() *T) error {
+	return writeAtomic(path, 0o644, func(dst io.Writer) error {
+		w := recordBuffer(dst, count)
+		line := jsonlLine{dst: w}
+		enc := jsonlEncoder(&line)
+		var total int
+		for i := range count {
+			line.size = 0
+			line.limit = min(MaxJSONLLine, MaxJSONLBytes-total)
+			if err := enc.Encode(next()); err != nil {
+				return err
+			}
+			if line.size > MaxJSONLLine {
+				return fmt.Errorf("%s: line %d of the output encodes to %d bytes, over the %d-byte JSONL line limit", path, i+1, line.size, MaxJSONLLine)
+			}
+			total += line.size
+			if total > MaxJSONLBytes {
+				return fmt.Errorf("%s: output would be %d bytes across %d lines, over the %d-byte JSONL file limit ReadJSONL enforces; refusing to write a session no command could read back", path, total, i+1, MaxJSONLBytes)
+			}
 		}
-	}
-	if err := w.Flush(); err != nil {
-		f.Close()
-		return err
-	}
-	// Return the Close error: on a filesystem that defers write-back errors to
-	// close (NFS close-to-open, or a full device), the final failure surfaces
-	// here, not from Flush — mirroring WriteFileNoFollow, so a committed artefact
-	// is never reported written when its bytes did not reach disk.
-	return f.Close()
+		return w.Flush()
+	})
 }

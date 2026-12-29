@@ -1,11 +1,16 @@
 package transcribe
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 )
 
 // whispercppOutput mirrors the JSON file whisper-cli writes with -oj. Only
@@ -33,14 +38,24 @@ type whispercppOutput struct {
 	} `json:"transcription"`
 }
 
+// CheckWhisperCpp checks the engine and model independently without starting
+// a process or triggering a download. Keep local paths out of browser errors.
+func CheckWhisperCpp(model string) (engineReady, modelReady bool, err error) {
+	_, _, engineErr := detectEngine(EngineWhisperCpp)
+	_, modelErr := resolveModel(model)
+	if engineErr != nil {
+		return false, modelErr == nil, engineErr
+	}
+	if modelErr != nil {
+		return true, false, errors.New("No local model found. Start testimony open with -model and the path to a downloaded ggml model file.")
+	}
+	return true, true, nil
+}
+
 // runWhisperCpp transcribes wav with whisper-cli, asking it to write its
 // JSON output file (-oj -of) into a temp dir under the session dir, then
-// parses that file. whisper.cpp yields segment-level timestamps only.
-func runWhisperCpp(bin, wav string, opts Options) ([]segment, error) {
-	model, err := resolveModel(opts.Model)
-	if err != nil {
-		return nil, err
-	}
+// parses that file. Run resolves opts.Model before audio conversion.
+func runWhisperCpp(ctx context.Context, bin, wav string, opts Options) ([]segment, error) {
 	tmp, err := os.MkdirTemp(opts.SessionDir, "whispercpp-")
 	if err != nil {
 		return nil, err
@@ -48,12 +63,33 @@ func runWhisperCpp(bin, wav string, opts Options) ([]segment, error) {
 	defer os.RemoveAll(tmp)
 
 	outBase := filepath.Join(tmp, "transcript")
-	cmd := exec.Command(bin,
-		"-m", model,
+	cmd := exec.CommandContext(ctx, bin,
+		"-m", opts.Model,
 		"-f", wav,
 		"-oj",
 		"-of", outBase,
 		"--language", opts.Language)
+	if ctx.Done() != nil {
+		// A browser job can run through a wrapper. Cancel its recognizer
+		// too. Direct CLI runs stay in the terminal's process group.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			p := cmd.Process
+			// Signal a group only while the original child still leads it.
+			if group, err := syscall.Getpgid(p.Pid); err == nil && group == p.Pid && group > 1 {
+				if err := p.Signal(syscall.Signal(0)); err != nil {
+					return err
+				}
+				if err := syscall.Kill(-group, syscall.SIGKILL); err == nil {
+					return nil
+				}
+			}
+			return p.Kill()
+		}
+		// The wrapper may have exited before cancellation, leaving an
+		// inherited output pipe open after the process is reaped.
+		cmd.WaitDelay = time.Second
+	}
 	if raw, err := runWithHeartbeat(cmd, opts.Log, whisperCppBinary); err != nil {
 		return nil, fmt.Errorf("%s: %w\n%s", whisperCppBinary, err, tail(raw))
 	}
@@ -108,8 +144,8 @@ func parseWhisperCpp(raw []byte) ([]segment, error) {
 }
 
 // resolveModel turns the -model value into a ggml model file path: an
-// existing file path is used as-is; otherwise common locations under $HOME
-// are tried, and the miss carries download guidance.
+// existing file path is used as-is. Only a bare model name gets a cache
+// search and download guidance.
 // A candidate is accepted only when it is a regular file, not merely a
 // non-directory: the resolved path is handed to whisper-cli as -m and opened by
 // that subprocess, so a FIFO planted at the -model path (or at one of the
@@ -119,8 +155,21 @@ func parseWhisperCpp(raw []byte) ([]segment, error) {
 // symlink to a real model still resolves, because os.Stat follows it to the
 // regular file underneath.
 func resolveModel(model string) (string, error) {
-	if fi, err := os.Stat(model); err == nil && fi.Mode().IsRegular() {
+	empty := func(path string) error {
+		return fmt.Errorf("whisper.cpp model %s is empty; finish the download or pass a different file via -model", path)
+	}
+	fi, err := os.Stat(model)
+	if err == nil && fi.Mode().IsRegular() {
+		if fi.Size() == 0 {
+			return "", empty(model)
+		}
 		return model, nil
+	}
+	if strings.ContainsRune(model, filepath.Separator) || strings.EqualFold(filepath.Ext(model), ".bin") {
+		if err != nil {
+			return "", fmt.Errorf("whisper.cpp -model file: %w", err)
+		}
+		return "", fmt.Errorf("whisper.cpp -model %s is not a regular file", model)
 	}
 	name := "ggml-" + model + ".bin"
 	home, err := os.UserHomeDir()
@@ -133,10 +182,18 @@ func resolveModel(model string) (string, error) {
 		filepath.Join(home, ".local", "share", "whisper.cpp", name),
 		filepath.Join(home, "models", name),
 	}
+	var emptyPath string
 	for _, c := range candidates {
 		if fi, err := os.Stat(c); err == nil && fi.Mode().IsRegular() {
+			if fi.Size() == 0 {
+				emptyPath = c
+				continue
+			}
 			return c, nil
 		}
+	}
+	if emptyPath != "" {
+		return "", empty(emptyPath)
 	}
 	return "", fmt.Errorf("whisper.cpp model %q not found: not a file path, and %s is absent from ~/.cache/whisper.cpp, ~/.cache/whisper, ~/.local/share/whisper.cpp, and ~/models — download it, e.g.\n  curl -fL --create-dirs -o ~/.cache/whisper.cpp/%s https://huggingface.co/ggerganov/whisper.cpp/resolve/main/%s\nor pass an existing ggml file path via -model", model, name, name, name)
 }
