@@ -6,8 +6,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // testT0 is the anchor every hermetic case in this package uses. It matches the

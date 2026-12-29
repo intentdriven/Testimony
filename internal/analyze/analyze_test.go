@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // testProv is the declaration most ingest fixtures are written with: the

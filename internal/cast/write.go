@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"syscall"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // rewriteInteractions replaces interactions.jsonl whole: prior records from

@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // proc is the minimal process surface the lifecycle drives, so the SIGINT →

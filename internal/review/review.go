@@ -27,10 +27,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/coderefs"
-	"github.com/REPPL/Testimony/internal/drafttests"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/coderefs"
+	"github.com/intentdriven/Testimony/internal/drafttests"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // maxClockSeconds bounds a value clock will format, mirroring report.maxClockSeconds:

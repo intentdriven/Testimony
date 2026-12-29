@@ -7,10 +7,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/drafttests"
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/drafttests"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // maxTitleRunes caps the derived issue title. A title is presentation, and an

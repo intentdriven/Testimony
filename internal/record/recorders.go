@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // deviceListTimeout bounds the avfoundation device enumeration. It is a var, not a

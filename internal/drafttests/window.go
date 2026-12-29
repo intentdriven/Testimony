@@ -3,9 +3,9 @@ package drafttests
 import (
 	"sort"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // Window returns the timeline entries around f, in time order: every entry whose

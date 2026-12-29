@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // TestEmitCarriesConfirmedFindingsAndWindows is AC1's request half: the emitted

@@ -19,8 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/demo"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/demo"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // --- flags ---

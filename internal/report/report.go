@@ -12,9 +12,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // maxClockSeconds bounds a value clock will format. A real session stamp is

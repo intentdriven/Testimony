@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // whisperxOutput mirrors the JSON file WhisperX writes with

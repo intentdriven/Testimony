@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // Render returns the accepted test plan as Markdown: one test-case block per

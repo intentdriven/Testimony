@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 func TestEncodeRecordMatchesWriteJSONL(t *testing.T) {

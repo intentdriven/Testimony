@@ -31,8 +31,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/REPPL/Testimony/internal/demo"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/demo"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // stopGrace is how long each recorder is given to finalise its container after

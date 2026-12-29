@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // maxEvidence caps how many ids one finding may cite. A genuine finding anchors

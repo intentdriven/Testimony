@@ -107,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           go build -o /tmp/testimony-stamp-check \
-            -ldflags "-X github.com/REPPL/Testimony/internal/cli.Version=vTEST" \
+            -ldflags "-X github.com/intentdriven/Testimony/internal/cli.Version=vTEST" \
             ./cmd/testimony
           got="$(/tmp/testimony-stamp-check version)"
           if [ "$got" != "testimony vTEST" ]; then

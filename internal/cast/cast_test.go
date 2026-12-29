@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/report"
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/report"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // The fixture pair describes one recording in both formats: the same header

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // repoPath is the fixture repository the sample session's references point

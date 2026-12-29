@@ -21,9 +21,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
-	"github.com/REPPL/Testimony/internal/transcribe"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/transcribe"
 )
 
 // OutputKind is the interaction kind every record this package writes carries.

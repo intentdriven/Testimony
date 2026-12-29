@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 const t0 = int64(1_784_300_400_000) // arbitrary session anchor, epoch ms

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // captureStderr runs fn with os.Stderr redirected to a pipe and returns

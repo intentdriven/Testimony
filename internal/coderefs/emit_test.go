@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // TestEmitCarriesAnchorQuoteWindowAndRepo is AC1: the request carries each

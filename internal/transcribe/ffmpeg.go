@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // audioExts are the accepted voice-recording containers: QuickTime outputs

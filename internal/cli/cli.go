@@ -11,17 +11,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/cast"
-	"github.com/REPPL/Testimony/internal/coderefs"
-	"github.com/REPPL/Testimony/internal/demo"
-	"github.com/REPPL/Testimony/internal/drafttests"
-	"github.com/REPPL/Testimony/internal/record"
-	"github.com/REPPL/Testimony/internal/report"
-	"github.com/REPPL/Testimony/internal/review"
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
-	"github.com/REPPL/Testimony/internal/transcribe"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/cast"
+	"github.com/intentdriven/Testimony/internal/coderefs"
+	"github.com/intentdriven/Testimony/internal/demo"
+	"github.com/intentdriven/Testimony/internal/drafttests"
+	"github.com/intentdriven/Testimony/internal/record"
+	"github.com/intentdriven/Testimony/internal/report"
+	"github.com/intentdriven/Testimony/internal/review"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/transcribe"
 )
 
 // Version is stamped by the release process; "dev" otherwise.

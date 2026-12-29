@@ -5,7 +5,7 @@ package main
 import (
 	"os"
 
-	"github.com/REPPL/Testimony/internal/cli"
+	"github.com/intentdriven/Testimony/internal/cli"
 )
 
 func main() {
