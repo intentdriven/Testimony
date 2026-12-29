@@ -68,6 +68,21 @@ func TestResolveVideo(t *testing.T) {
 
 // --- argv builders ---
 
+func TestRecorderKeepsLocalOutputNames(t *testing.T) {
+	for _, root := range []string{"-sessions", "study:evening"} {
+		for _, stream := range []string{streamMicrophone, streamScreen} {
+			file := expectedOutput(filepath.Join(root, "s1"), stream)
+			args := micArgs(file)
+			if stream == streamScreen {
+				args = screenArgs(1, file)
+			}
+			if got := args[len(args)-1]; got != "./"+file {
+				t.Errorf("%s destination %q, want explicit local path for %q", stream, got, file)
+			}
+		}
+	}
+}
+
 func TestMicArgs(t *testing.T) {
 	got := micArgs("sessions/s1/audio.wav")
 	want := []string{

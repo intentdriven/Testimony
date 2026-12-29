@@ -47,7 +47,7 @@ func micArgs(outPath string) []string {
 		"-ac", "1",
 		"-ar", "16000",
 		"-c:a", "pcm_s16le",
-		"-y", outPath,
+		"-y", session.MediaPath(outPath),
 	}
 }
 
@@ -63,7 +63,7 @@ func screenArgs(screenIndex int, outPath string) []string {
 		"-c:v", "libx264",
 		"-preset", "ultrafast",
 		"-pix_fmt", "yuv420p",
-		"-y", outPath,
+		"-y", session.MediaPath(outPath),
 	}
 }
 
