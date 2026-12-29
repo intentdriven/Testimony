@@ -1,57 +1,46 @@
 # Draft regression tests
 
-This guide covers the drafting layer: turning a **confirmed** finding into a
-proposed regression test case, deciding its fate by hand, and rendering the
-accepted ones as a Markdown test plan your docs-as-code records can hold.
-Testimony delegates the model work to an assistant of your choice —
-`draft-tests` never calls a model, holds no keys, and adds no network
-dependency. It emits a request, you run it, and it validates the answer.
+Turn a confirmed finding into a Markdown test plan. Each test describes
+what to do, what should happen and what the participant sees. You or a
+colleague can use the plan to check whether a fix works.
 
-Prerequisite: a session with at least one finding whose current verdict is
-`confirmed`, and a merged `timeline.jsonl`. The step sits downstream of
-verification on purpose — only evidence a person already vouched for can become
-a test — so [analyse the session](analyse-a-session.md) first and confirm what
-you believe. A session with no confirmed finding is refused, with the finding
-count by status, rather than drafted from.
+Start with a merged timeline and at least one **confirmed** finding about
+the application under test. [Analyse the session](analyse-a-session.md)
+and confirm a finding first if necessary. Testimony excludes findings
+about third-party reference applications (`mode B`).
 
-The flow is five steps: **emit** the drafting request, **run** it with your
-assistant, **ingest** the answer, **review** the drafts, and **render** the plan.
+## 1. Prepare the drafting request
 
-## 1. Emit the drafting request
-
-`testimony draft-tests` writes a single, self-contained prompt: a versioned
-rubric, the session context, and — for each confirmed finding — that finding's
-own record plus its **event window** from the timeline. Send it to stdout to read
-it, or to a file to hand off:
+Work in a private folder outside the session directory. Replace the example
+path and run the commands in the same terminal.
 
 ```sh
-testimony draft-tests -session ~/Testimony/sessions/<dir> -out request.md
+session="$HOME/Testimony/sessions/2026-07-17_174858"
+testimony draft tests -session "$session" -out test-request.md
 ```
 
-The event window is the only material the steps may be reconstructed from, so its
-width matters. `-window` sets the half-width in seconds around the finding's
-cited evidence, and it defaults to **10** rather than `report`'s 2.5: a repro
-needs the lead-up and the aftermath, not only the moment. On the bundled sample
-the 10-second window around `F-001` holds the whole sequence — click the
-display-name field, type "Alice", click save, click save again — plus the
-utterance in which the participant states what they expected. At 2.5 seconds that
-utterance falls outside the window, and a draft made from it has nothing to
-ground "expected" in.
+Read `test-request.md` before sharing it. It includes each eligible finding
+and a section of the timeline called the **event window**. This is the
+evidence your assistant uses to reconstruct the steps.
+
+By default, the window extends 10 seconds before the earliest cited action
+or sentence and 10 seconds after the latest one ends. In the sample,
+the first finding includes Alice entering her display name, saying she
+expects confirmation, then clicking **Save** twice. If important actions
+are missing, try a wider window.
 
 ```sh
-testimony draft-tests -session ~/Testimony/sessions/<dir> -window 20    # a slower, more deliberate session
+testimony draft tests -session "$session" -window 20 -out wider-request.md
 ```
 
-Nothing in the session directory changes.
+## 2. Ask for test cases
 
-## 2. Run it with your assistant of choice
+Give your chosen request to an assistant or colleague. Testimony does
+not contact a model. Ask for JSON alone and save the answer as `tests.json`.
+One finding can support several different tests.
 
-Give the request to any assistant — a chat model, an agent host, or a colleague.
-Ask it to follow the instructions and return **only** the JSON answer. Save that
-answer to a file, for example `tests.json`.
-
-The expected shape is a JSON object with a `tests` array (a bare array is also
-accepted):
+This example uses the settings demo. Use the session ID and finding IDs
+in your request. A session created by `testimony sample` has its own ID.
 
 ```json
 {"rubric":"testimony-testdraft/v1","tests":[
@@ -60,112 +49,85 @@ accepted):
    "steps":["Open #general in the settings prototype.",
             "Change the display name to Alice.",
             "Click the Save button ([data-testid=save-btn])."],
-   "expected":"The save is confirmed on screen — a toast, or the button briefly disabled.",
-   "observed":"Nothing visibly changes, so there is no way to tell the save landed.",
+   "expected":"The app confirms the save.",
+   "observed":"Nothing visibly changes.",
    "rationale_quote":"I clicked save and nothing happened",
    "severity":3,"status":"proposed"}
 ]}
 ```
 
-One finding may yield more than one draft: a defect that shows up in two
-distinct sequences is two test cases.
-
-## 3. Ingest the answer
-
-Validate the answer against the draft schema and write `tests.jsonl`:
+## 3. Check and save the drafts
 
 ```sh
-testimony draft-tests -session ~/Testimony/sessions/<dir> -ingest tests.json
+testimony draft tests -session "$session" -ingest tests.json
 ```
 
-Ingest is the validation boundary, and it never trusts the model. It rejects,
-with a precise message, any draft that names a finding which is not currently
-`confirmed`, claims a session other than this one, carries a
-`rationale_quote` that is not its finding's quote byte for byte, restates a
-different `severity`, lists no step, leaves `title`, `expected`, or `observed`
-empty, or carries a stray field. All errors are reported at once and nothing is
-written until the whole answer is clean, so you can fix a batch in one pass.
-Every draft lands `status: proposed`, whatever the answer claimed.
+Testimony checks the entire answer before saving it to `tests.jsonl`.
+Each draft needs a title, at least one step and both expected and observed
+behaviour. The quote and severity must match the confirmed finding exactly.
+Check the error messages, correct the JSON and repeat the command if
+necessary. Use `-ingest -` to read JSON from standard input.
 
-The quote and the severity are held to **equality** rather than merely checked
-for plausibility. That is what keeps the drafting step incapable of introducing
-evidence: it can only carry forward what a person already confirmed, and a
-mismatch is the cheapest signal that the draft was linked to the wrong finding.
-
-You can also pipe the answer straight in with `-ingest -`:
-
-```sh
-your-assistant < request.md | testimony draft-tests -session ~/Testimony/sessions/<dir> -ingest -
-```
-
-Once a decision exists in `tests.jsonl`, ingest refuses to overwrite the file:
-the human record is retained, so a re-draft needs a fresh session directory or a
-removed `tests.jsonl`.
+Every draft starts as `proposed`. A valid, non-empty answer replaces the
+whole set until you record the first decision. Even one rejection blocks
+further replacements. The built-in sample already contains decisions,
+so you can go straight to [rendering the plan](#5-render-the-test-plan)
+or use the separate copy described below.
 
 ## 4. Review the drafts
 
-Each draft is a *proposal* until you judge it. `testimony review -kind tests`
-walks the proposed drafts and records your decision:
-
 ```sh
-testimony review -session ~/Testimony/sessions/<dir> -kind tests
+testimony review tests -session "$session" -guided
 ```
 
-For each draft it shows its id, the source finding with its type, severity and
-clock, the title, the steps, the expected and observed behaviour, and the
-participant's quote, then prompts `[a]ccept [e]dit [r]eject [s]kip [q]uit`.
-Choosing `e` asks for each editable field in turn, showing the current value; a
-blank answer keeps it, and steps are read one per line until a blank line. A pass
-that changes nothing is recorded as an acceptance.
+Compare each proposed test with the participant’s words and actions.
+Check that the steps reproduce the problem and that the expected behaviour
+makes sense. Choose **Accept**, **Edit** or **Reject**, or skip the draft.
+Guided review asks for confirmation before saving.
 
-Your decision is *appended* to `tests.jsonl` with today's date — the draft line
-is never overwritten, so the record of what the machine proposed and what you
-decided both survive, and an edit can never re-point a draft at a different
-finding or session.
+When editing, leave a field blank to keep its current value. Enter
+replacement steps one per line and finish with a blank line. Confirming
+an edit without changes records an acceptance.
 
-To record a single decision without the interactive walk (handy in scripts):
+To decide a specific draft or change a decision, use its ID. For example,
+to accept `T-001`, run
 
 ```sh
-testimony review -session ~/Testimony/sessions/<dir> -kind tests -test T-001 -decision accepted
-testimony review -session ~/Testimony/sessions/<dir> -kind tests -test T-003 -decision rejected
-testimony review -session ~/Testimony/sessions/<dir> -kind tests -test T-002 -decision edited -edit edit.json
+testimony review tests -session "$session" -test T-001 -decision accepted
 ```
 
-`-edit FILE` (or `-edit -` for stdin) holds the replacement fields as a JSON
-object — a subset of `title`, `steps`, `expected`, and `observed`, with at least
-one member:
+To edit it directly, save the replacement fields in `edit.json`. You can
+change `title`, `steps`, `expected` or `observed`.
 
 ```json
-{"title":"Saving a display name gives no confirmation","steps":["Open #general.","Click Save."]}
+{"title":"Saving a display name gives no confirmation"}
 ```
 
-Interactive review needs stdin to be a character device (an interactive terminal
-is one); when it is a pipe or a redirected regular file (as in CI) it prints a
-notice and exits without blocking. A later decision overrides an earlier one, and
-both are kept.
+```sh
+testimony review tests -session "$session" -test T-001 -decision edited -edit edit.json
+```
+
+Testimony appends each decision to `tests.jsonl`. The latest decision for
+each test takes precedence. To reject a draft directly, use
+`-decision rejected` without `-edit`.
+
+If a draft names the wrong finding, reject it. To start a fresh review
+without losing any decisions, copy only `manifest.json`, `findings.jsonl`
+and `timeline.jsonl` into a new folder outside the session. Set `session`
+to that folder, keep the same session ID in your corrected answer and
+repeat steps 3–5 with the full set of drafts and a new output filename.
 
 ## 5. Render the test plan
 
-Render the accepted drafts as Markdown test-case blocks:
-
 ```sh
-testimony draft-tests -session ~/Testimony/sessions/<dir> -render -out tests.md
+testimony draft tests -session "$session" -render -out tests.md
 ```
 
-Each block names its source finding and session, the decision and its date, the
-numbered steps, the expected and observed behaviour, and the participant's quote
-as the rationale — so a failing test leads back to the evidence that motivated
-it. Only drafts whose effective status is `accepted` or `edited` are rendered,
-with the latest edit applied; a proposal is not a test, and a rejected draft
-stays in `tests.jsonl` for the record rather than for the plan. Rendering with no
-accepted draft is refused, so `-out` cannot turn an existing plan into an empty
-document.
+Open `tests.md`. Each accepted or edited test includes the steps, expected
+and observed behaviour, participant’s quote, source finding and decision.
+Proposed and rejected drafts stay in `tests.jsonl`. If no test qualifies,
+Testimony leaves any existing plan untouched. Omit `-out tests.md` to
+preview the plan in the terminal.
 
-Where the rendered plan lives is your choice: Testimony never writes into the
-application's repository, so the output defaults to stdout and `-out` puts it
-wherever your docs-as-code test records are kept. The **record** stays with the
-session, in `tests.jsonl`, linked to its finding.
-
-For the exact field rules, see the
-[session directory reference](../reference/session-directory.md#testsjsonl); for
-every flag, the [command-line reference](../reference/cli.md).
+See the [test fields](../reference/session-directory.md#testsjsonl)
+and [drafting flags](../reference/cli.md#testimony-draft-tests).

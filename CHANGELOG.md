@@ -12,7 +12,24 @@ break an existing invocation is called out in the entry that records it.
 
 ### Added
 
-- `testimony map` maps a **confirmed** finding to the code that owns its
+- `testimony open` opens a local browser library for recording, importing,
+  replaying, and reviewing sessions. Select a sentence to see nearby actions
+  or play a clip. The speech guide checks the local whisper.cpp setup.
+- Export a Markdown report or a complete ZIP from the browser. The export
+  preview lists the files and flags private captures. Reports link to the
+  transcript and recordings when available.
+- `testimony sample` creates an offline session with synthetic narration,
+  a screen recording, a timeline, findings, and a report. The same sample
+  opens from the welcome screen without a microphone or a speech model.
+- `testimony` opens a terminal start screen or summarises the current
+  session. `testimony status` shows pending reviews and suggests a next step.
+  `testimony review -guided` asks before saving each decision.
+- `testimony --help` groups commands by task. Use `testimony record --help`
+  for the flags of one command. `testimony --version` prints the version.
+- The CLI accepts `open`, `record clicks`, `draft tests`, `map code`, and
+  `review findings|tests|refs`. Scripts can still use `ui`, `demo`,
+  `draft-tests`, `map`, and `review -kind`.
+- `testimony map code` maps a **confirmed** finding to the code that owns its
   on-screen anchor, and `testimony review -kind refs` records the human accept /
   reject pass over each reference. The resolution stays host-delegated, exactly
   as for `analyze` and `draft-tests`: `map -session DIR -repo DIR` emits one
@@ -69,7 +86,7 @@ break an existing invocation is called out in the entry that records it.
   walks the fully local route end to end, and the privacy explanation now states
   plainly that no session content leaves the machine at any step — conditional on
   exactly that route.
-- `testimony draft-tests` turns a **confirmed** finding into a proposed
+- `testimony draft tests` turns a **confirmed** finding into a proposed
   regression test case, and `testimony review -kind tests` records the human
   accept / edit / reject pass over each draft. The oracle stays host-delegated,
   exactly as for `analyze`: `draft-tests -session DIR` emits one self-contained
@@ -143,6 +160,34 @@ break an existing invocation is called out in the entry that records it.
 
 ### Changed
 
+- `status` and `report` read long timelines one entry at a time.
+  Merges write each row as it becomes available. Out-of-order imports
+  retain their original event numbers. Import, test plans and issue
+  drafts reuse work across repeated records.
+- The installer prints a working first command for the chosen directory
+  and suggests the offline sample when the installed version supports it.
+  Its source installation instructions respect the same destination.
+- `sample`, `demo` and `record` keep the executable you launched in the
+  follow-up commands, including before a PATH update.
+- The getting-started tutorial begins with the sample and a click-only
+  session. Recording a voice track is optional.
+- Merge and capture use the same fixed fields for writing and measuring
+  timeline records. Large sessions group more records into each write.
+- `demo` writes each raw event batch in one operation and closes both
+  capture files on shutdown. Slow responses leave the files free to close.
+- `merge` interleaves ordered recordings directly. `report` writes event
+  details without building a second copy of each line.
+- `draft-tests` and `map` reuse shared events across overlapping windows.
+  Review reads only the source context it needs for a code reference.
+- The Go module and installer use `github.com/intentdriven/Testimony`.
+  The source installation includes every command in this checkout.
+- `report` matches events to utterances in one pass over the sorted events.
+  `draft-tests` and `map` share the evidence lookup across findings.
+- `record`, `demo`, `transcribe`, `import` and `merge` hold a session lock
+  while working with evidence. An overlapping command reports that the
+  session is busy and exits with status 1.
+- Document exports refuse an `-out` path that replaces a session file.
+
 - `record` and `demo` create a new session under `~/Testimony/sessions` when
   `-out` is not given, in place of the relative `sessions/` root they used to
   create beside whatever directory the command happened to be run from — so a
@@ -156,6 +201,75 @@ break an existing invocation is called out in the entry that records it.
   an explicit `-session DIR` or infer one from the current directory.
 
 ### Fixed
+
+- `status` suggests a manual merge when newer evidence differs from the
+  saved timeline. An unchanged re-import keeps the report suggestion.
+  The start screen supplies an explicit output directory when needed.
+- A reviewer who answers a stale prompt cannot overwrite another
+  reviewer's decision. Test drafts and code references with a different
+  session identifier are refused.
+- Browser review follows the cited utterance when a phrase repeats and
+  keeps the selection across searches and tied timestamps. Late requests
+  leave newer decisions and navigation intact. Cancelling local transcription
+  leaves the recording ready to retry.
+- Opening a study keeps keyboard focus on the selected library entry.
+  Search and refresh reuse unchanged rows. Clearing the search restores
+  the list even if a later action interrupts the refresh.
+- Playback waits for the recording to load, keeps the selected position
+  and follows the audio when the browser delays drawing. A late frame
+  cannot skip the first words after a silent lead-in.
+- Recording diagnostics use each recorder’s own running time. Slow status
+  output cannot turn an immediate device-open failure into a warning
+  about a disconnected device.
+- External conversion stops on decoding errors or empty output. Local
+  media paths and exact clock corrections work across import and replay.
+  An event on a mixed-precision window boundary joins the first matching
+  utterance.
+- A corrupt inferred manifest stops the command before it writes. If
+  stdout closes after a file is saved, the CLI reports its location on
+  stderr and exits with status 1.
+- Transcription checks the recording and output files before expensive
+  processing. It rejects empty model files and empty conversions.
+- Terminal imports keep sub-millisecond precision at grouping boundaries
+  and stop once the output alone exceeds the timeline limit.
+- Review guidance distinguishes pending decisions from corrections by ID.
+  Retyping an unchanged test draft records acceptance.
+- A failed ingest preserves the previous findings, test drafts or code
+  references. Readers see one complete answer, and a waiting review checks
+  the current file before appending a decision.
+- Ingest refuses repeated record fields, repeated arrays and empty, null or
+  repeated rubric declarations. A valid final line at the size limit
+  remains readable with or without a trailing newline.
+- Review stops on prompt and input failures and identifies a saved decision
+  if its confirmation fails. Edits reject repeated fields and explicit nulls.
+- Transcription preserves fractional recording offsets and rounds decimal
+  ties consistently. Report, test drafting and mapping include events on
+  both window boundaries. Merge omits missing word times without losing
+  the utterance.
+- Flags with missing values cannot consume another recognised flag.
+  Capture requires an absolute home directory unless `-out` supplies the root,
+  and `record -addr` requires `-demo`.
+- Installer guidance accounts for a relative destination, shell quoting and
+  another installation earlier on PATH. An explicit `--dir` works without
+  a home directory.
+- `transcribe` and `import` stage changes before replacing a recording.
+  They respect read-only files, check the merged timeline size and roll back
+  earlier replacements if a later one fails. An imported archive contains
+  the exact bytes the command reads.
+- Cast and session readers count the actual line endings towards size
+  limits. Import rejects missing event values and negative event times.
+- Review checks both findings in a duplicate verdict and rejects trailing
+  data in a test edit. Source references count trailing blank lines
+  consistently during ingest and review.
+- Document commands report failed output writes. Capture instructions quote
+  session paths and distinguish click capture from microphone recording.
+- The installer rejects missing flag values and directory destinations,
+  handles a missing terminal and gives source build instructions on
+  verification failure. It stages the executable privately and limits
+  clean-up to directories it creates. Existing media and speech tools
+  are preserved, with one PATH command for use from other directories.
+  Release checks cover all four archives, their checksums and the
+  installed version.
 
 - `demo` and `record` refuse a capture post that misses an endpoint path
   instead of answering it with the demo page: the page handler matched every
@@ -1065,8 +1179,8 @@ Resource and process lifecycle:
 - A one-line installer and a checksummed release of static binaries for macOS
   and Linux.
 
-[Unreleased]: https://github.com/REPPL/Testimony/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/REPPL/Testimony/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/REPPL/Testimony/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/REPPL/Testimony/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/REPPL/Testimony/releases/tag/v0.1.0
+[Unreleased]: https://github.com/intentdriven/Testimony/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/intentdriven/Testimony/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/intentdriven/Testimony/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/intentdriven/Testimony/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/intentdriven/Testimony/releases/tag/v0.1.0

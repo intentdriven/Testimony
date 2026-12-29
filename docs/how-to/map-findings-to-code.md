@@ -1,60 +1,49 @@
 # Map findings to code
 
-This guide covers the mapping layer: turning a **confirmed** finding into
-proposed references to the source files that own its on-screen anchor, deciding
-each reference by hand, and rendering an issue draft you can file wherever your
-tracker lives. Testimony delegates the model work to an assistant of your
-choice: `map` never calls a model, holds no keys, and adds no network
-dependency. It emits a request, you run it against the application's
-repository, and it validates the answer.
+Find the files that might explain a usability problem and prepare an issue
+draft. Testimony gives your assistant the evidence to look for, checks the
+paths it suggests and lets you judge each match. You decide what to file.
 
-Prerequisites: a session with at least one finding whose current verdict is
-`confirmed` and whose `ui` carries a `selector` or a `route`, a merged
-`timeline.jsonl`, and the application's repository checked out on this machine.
-The step sits downstream of verification on purpose, so
-[analyse the session](analyse-a-session.md) first and confirm what you believe.
-A session with no such finding is refused, with the finding count by status,
-rather than mapped. A terminal-session finding carries no selector or route, so
-`map` has nothing to hand over for it.
+Start with the application’s source code on your computer and a session
+with a merged timeline. You need a **confirmed** finding about the
+application under test with a selector (`ui.selector`) or route (`ui.route`).
+These fields identify a control or page, for example `[data-testid=save-btn]` or
+`#general`. A terminal command alone has neither. Findings about third-party
+reference applications (`mode B`) are ineligible.
 
-The anchors resolve best when the application marks its interactive elements
-with stable `data-testid` attributes, because a test id is a literal string the
-assistant can search the source for, where a route is a router-table entry it
-has to read and interpret. [Instrument your own app](instrument-your-own-app.md)
-covers the attribute.
+If necessary, [analyse the session](analyse-a-session.md) and confirm
+a finding. For future recordings, [add stable identifiers to your app](instrument-your-own-app.md#2-add-stable-data-testid-attributes)
+so you can search for a control by name.
 
-The flow is five steps: **emit** the mapping request, **run** it with your
-assistant, **ingest** the answer, **review** the references, and **render** the
-issue drafts.
+## 1. Prepare the mapping request
 
-## 1. Emit the mapping request
-
-`testimony map` writes a single, self-contained prompt: a versioned rubric, the
-session context, the path to the repository, and, for each confirmed finding
-with an anchor, that finding's own record plus its event window from the
-timeline. Send it to stdout to read it, or to a file to hand off:
+Work in a private folder outside the session and the repository. Set
+`session` to the session folder and `repo` to the root of the application
+checkout. If possible, use the revision from the recorded session.
 
 ```sh
-testimony map -session ~/Testimony/sessions/<dir> -repo ~/code/your-app -out request.md
+session="$HOME/Testimony/sessions/2026-07-17_174858"
+repo="$HOME/code/your-app"
+testimony map code -session "$session" -repo "$repo" -out mapping-request.md
 ```
 
-`-repo` names the repository root as the assistant will open it, so it is the
-one place an absolute local path appears in the request. Keep the request out
-of the session directory, which is what you hand to others: `map` refuses an
-`-out` inside it, and nothing in the session directory changes.
+Read `mapping-request.md` before sharing it. It includes the **absolute
+path to your checkout**, the eligible findings and nearby speech and
+actions. Testimony refuses to save the request inside the session folder.
+Keep it separate from any files you share with participants.
 
-`-window` sets the event window's half-width in seconds, as it does for
-`draft-tests`, and defaults to 10.
+To include more context, add `-window 20` to the command. The default
+includes 10 seconds either side of the cited evidence.
 
-## 2. Run it with your assistant of choice
+## 2. Ask for source locations
 
-Give the request to an assistant that can read the repository: an agent host
-with the checkout open, or a colleague. Ask it to follow the instructions and
-return **only** the JSON answer. Save that answer to a file, for example
-`refs.json`.
+Give the request to a colleague or assistant with permission to read the
+checkout. Ask them to locate the controls or routes in the code, return
+only JSON and leave out any locations they cannot verify. Save the answer
+as `refs.json`. Testimony itself does not contact a model.
 
-The expected shape is a JSON object with a `refs` array (a bare array is also
-accepted):
+Here is an example for the settings demo. Use the session and finding IDs
+in your request and the actual paths in your checkout.
 
 ```json
 {"rubric":"testimony-coderefs/v1","refs":[
@@ -67,97 +56,77 @@ accepted):
 ]}
 ```
 
-One finding may yield several references: the component that renders the
-element, the handler behind it, the router entry, a test. The `role` says which,
-and `line` is optional. There is no confidence field, and an answer that adds
-one is refused: the human decision in step 4 is the only quality signal.
+A finding can have several references. The `owner` draws the control and
+the `handler` responds to it. The other roles are `route` for the page’s
+routing entry and `test` for a test that exercises it. A line number is
+optional and starts at 1.
 
-## 3. Ingest the answer
-
-Validate the answer against the reference schema and the repository, and write
-`refs.jsonl`:
+## 3. Check and save the references
 
 ```sh
-testimony map -session ~/Testimony/sessions/<dir> -repo ~/code/your-app -ingest refs.json
+testimony map code -session "$session" -repo "$repo" -ingest refs.json
 ```
 
-Ingest is the validation boundary, and it never trusts the model. It rejects,
-with a precise message, any reference that names a finding which is not
-currently `confirmed` or carries no anchor, claims a session other than this
-one, uses a role outside the set, names a path that does not exist as a regular
-file under the repository or escapes it, or gives a line past the file's end.
-All errors are reported at once and nothing is written until the whole answer is
-clean, so you can fix a batch in one pass. Every reference lands
-`status: proposed`, whatever the answer claimed.
+Testimony checks the session ID, finding, role, file and any line number
+before writing `refs.jsonl`. Use paths relative to the checkout with
+forward slashes. Each must name a regular file inside the repository.
+Absolute paths, `.` and `..` segments, symbolic links to files and paths
+that escape through a linked directory fail validation.
 
-The repository is opened read-only, to check that each path exists and each line
-is in range, and nothing is written into it. The path check is a containment
-check: a `..` segment, an absolute path, a symlink, or a path through a
-symlinked directory that leaves the repository is refused.
+Correct any errors and repeat the command. Use `-ingest -` to read JSON
+from standard input. If nobody finds a supported location, stop here.
+An empty answer cannot replace the references.
 
-You can also pipe the answer straight in with `-ingest -`:
-
-```sh
-your-assistant < request.md | testimony map -session ~/Testimony/sessions/<dir> -repo ~/code/your-app -ingest -
-```
-
-Once a decision exists in `refs.jsonl`, ingest refuses to overwrite the file:
-the human record is retained, so a re-map needs a fresh session directory or a
-removed `refs.jsonl`.
+Every reference starts as `proposed`. A valid answer replaces the entire
+set until the first decision, including a rejection. The built-in sample
+already contains decisions. To try a new mapping on it, use the separate
+copy described in step 4.
 
 ## 4. Review the references
 
-Each reference is a *proposal* until you judge it. `testimony review -kind refs`
-walks the proposed references and records your decision:
-
 ```sh
-testimony review -session ~/Testimony/sessions/<dir> -kind refs -repo ~/code/your-app
+testimony review refs -session "$session" -repo "$repo" -guided
 ```
 
-For each reference it shows its id, path, line and role, the finding it
-resolves with that finding's quote, anchor and clock, and, because `-repo` is
-given, the source lines around the referenced line, then prompts
-`[a]ccept [r]eject [s]kip [q]uit`. Without `-repo` it shows the record alone.
+Check that each file really explains the reported action. When a reference
+includes a line number, `-repo` lets you see the surrounding source.
+Without `-repo`, you can still check the proposed path and role against
+the finding. Choose **Accept** or **Reject**, or skip the reference.
+Guided review asks for confirmation before saving.
 
-Your decision is *appended* to `refs.jsonl` with today's date. The reference
-line is never overwritten, so the record of what the machine proposed and what
-you decided both survive. There is no edit: a wrong path is rejected, and a
-corrected one arrives through a fresh ingest.
-
-To record a single decision without the interactive walk (handy in scripts):
+To decide a specific reference or correct a decision, use its ID.
+These examples accept `R-001` and reject `R-002`.
 
 ```sh
-testimony review -session ~/Testimony/sessions/<dir> -kind refs -ref R-001 -decision accepted
-testimony review -session ~/Testimony/sessions/<dir> -kind refs -ref R-002 -decision rejected
+testimony review refs -session "$session" -ref R-001 -decision accepted
+testimony review refs -session "$session" -ref R-002 -decision rejected
 ```
 
-Interactive review needs stdin to be a character device (an interactive terminal
-is one); when it is a pipe or a redirected regular file (as in CI) it prints a
-notice and exits without blocking. A later decision overrides an earlier one, and
-both are kept.
+Each decision adds a dated line to `refs.jsonl`. The latest decision
+takes precedence. You cannot edit a path during review.
+
+If a path is wrong, reject it. To review a corrected set without losing
+any decisions, copy only `manifest.json`, `findings.jsonl` and `timeline.jsonl`
+to a fresh directory outside the session. Set `session` to that directory.
+Repeat steps 3–5 using the complete corrected answer, the same session ID
+and repository, and a new output filename.
 
 ## 5. Render the issue drafts
 
-Render one issue draft per mapped finding:
-
 ```sh
-testimony map -session ~/Testimony/sessions/<dir> -render -out issues.md
+testimony map code -session "$session" -render -out issues.md
 ```
 
-Each draft carries a title derived from the finding, its severity, anchor and
-clock, the participant's own words, the reproduction steps derived from the
-event window, and the suspected files: every reference for the finding, with
-its role and its current status. A draft rendered before review therefore says
-`proposed` beside each file, so a reader can see which paths a person has
-vouched for. The title and the steps are derived by the CLI from the records,
-not by the model, so the render needs no second round-trip and cannot invent a
-step; the steps read mechanically for the same reason.
+Open `issues.md`. Each mapped finding has a draft with the participant’s
+quote, severity, time, control or route, steps to reproduce and suspected
+files. The list includes **proposed and rejected references** as well as
+accepted ones, each labelled with its current status.
 
-Nothing is filed anywhere: Testimony never opens an issue and never writes into
-the application's repository, so the output defaults to stdout and `-out` puts it
-wherever you assemble your tickets. The **record** stays with the session, in
-`refs.jsonl`, linked to its finding.
+Rendering uses the saved session and the standard 10-second window, even
+if you choose a different window for the request. Check the steps and
+remove private details before copying a draft into your issue tracker.
+Testimony does not file issues. Omit `-out issues.md` to preview the drafts
+in the terminal.
 
-For the exact field rules, see the
-[session directory reference](../reference/session-directory.md#refsjsonl); for
-every flag, the [command-line reference](../reference/cli.md#testimony-map).
+See the [reference fields](../reference/session-directory.md#refsjsonl)
+and [mapping flags](../reference/cli.md#testimony-map-code).

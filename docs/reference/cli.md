@@ -1,10 +1,34 @@
 # Command-line reference
 
+Use `testimony --help` for the commands in your [installation](../how-to/install.md).
+This reference covers builds that list `open`, `sample`, and `record clicks`.
+
+**On v0.4.0, use `testimony demo` for clicks only.** That release treats
+`testimony record clicks` as a request to record the microphone, even
+with `--help`.
+
 ```
-testimony <command> [flags]
+testimony --help
+testimony <verb> [noun] --help
+testimony <verb> [noun] [flags]
+testimony --version
 ```
 
-Running `testimony` with no command, or with an unknown command, prints the usage text and exits with status 2.
+The verb names the action. When the command takes a noun, it comes
+immediately after the verb, before the flags. For example,
+`testimony review tests --help` lists just the options for reviewing
+test drafts. Square brackets mark optional parts of the command.
+
+With standard input and output connected to a terminal, `testimony` alone
+shows the current session's [status](#testimony-status). Outside a session
+it offers the offline sample, browser, and command help. When the home
+directory is missing or relative, the `sample` and `open` suggestions
+include `-out ./sessions`. Neither view starts a recording or creates
+files. A malformed manifest reports an error.
+
+If either stream is redirected, a bare invocation prints usage on standard error and exits with status 2. An unknown command also exits with status 2.
+
+A recognised flag cannot stand in for a missing value. For a literal filename that matches another flag, use the equals form, such as `-out=-render`. A single `-` still selects standard input where supported. Negative offsets and windows work with either a space or an equals sign.
 
 ## Exit status
 
@@ -12,21 +36,42 @@ Running `testimony` with no command, or with an unknown command, prints the usag
 |---|---|
 | 0 | success |
 | 1 | runtime error — the message is printed to stderr as `testimony: <error>` |
-| 2 | usage error — no command, an unknown command, a stray positional argument (no command takes one), an unparseable or invalid flag value, a missing required flag, or a flag combination that is not allowed |
+| 2 | usage error — a bare invocation with redirected input or output, an unknown command, an unexpected positional argument, an unparseable or invalid flag value, a missing required flag, or a flag combination that is not allowed |
+
+## Session files and output
+
+A live `record clicks` or `record` session holds a lock until capture stops. `transcribe`, `import` and `merge` each require that same lock, so only one command can change the evidence at a time. An overlapping command exits with status 1 and reports that the session is busy. Each command releases its lock on exit. The first ingest of a findings, test or reference file also takes this lock while creating the file.
+
+An ingest accepts a bare array or a single JSON object with one records array. An optional `rubric` names a known version. Empty or null rubrics, repeated rubric or array keys and repeated fields within a record are errors. Field names that differ only in case count as the same name. A replacement checks for human decisions under the file lock and writes the answer to a temporary file before publishing it. A failed write leaves the previous file intact.
+
+For `analyze`, `draft tests` and `map code`, `-out FILE` cannot name a [session file](session-directory.md) in that session's root, even if the file is absent. A mapping request also has to stay outside the session directory because it includes the repository path. An invalid destination is a usage error. A failed document write to stdout or a file is a runtime error. If the file is saved but the confirmation cannot reach stdout, Testimony repeats the confirmation on stderr and exits with status 1.
 
 ## Session directory inference
 
-The eight pipeline commands — `transcribe`, `import`, `merge`, `report`, `analyze`, `draft-tests`, `map`, and `review` — take their session directory from `-session DIR`. When `-session` is omitted and the current directory itself holds a Testimony session `manifest.json`, that directory is the session: the command operates on it exactly as `-session .` does, and prints one line to stderr naming what it inferred (`merge: using session . (inferred from the current directory)`) before it starts work, so the implicit choice is visible in the output of the run. The line goes to stderr, never stdout, so `analyze`'s emitted request stays a clean pipe. An explicit `-session` always wins, is used verbatim, and prints no such line — the current directory is not consulted at all.
+The commands `status`, `transcribe`, `import`, `merge`, `report`, `analyze`,
+`draft tests`, `map code` and `review` use `-session DIR` to select an
+existing session. An explicit directory takes precedence.
 
-The marker is a session manifest, not merely the file name. `manifest.json` is one of the most common file names in software, so the file must be a regular file (a directory or a symlink at that name is not a marker) and, when it parses, must carry the `session` field every `testimony` session has (see [`manifest.json`](session-directory.md#manifestjson)). A `manifest.json` that belongs to something else leaves the command refusing rather than writing into a directory that is not a session:
+Without `-session`, these commands use the current directory if it
+contains a Testimony session manifest. This works like `-session .`,
+with one extra message on standard error. For example, `merge` prints
+`merge: using session . (inferred from the current directory)`. Standard
+output remains available for the command's result.
+
+[`manifest.json`](session-directory.md#manifestjson) must be a regular
+file. A directory or symbolic link with that name does not count.
+A readable JSON manifest with a missing or empty `session` field gives
+the following error for `report`.
 
 ```
 report: -session is required (the current directory holds a manifest.json, but it is not a session manifest: no "session" field)
 ```
 
-A session `manifest.json` that fails to parse still counts as the marker, so a corrupt session reports its own parse error rather than a claim that there is no session here.
+If the inferred `manifest.json` fails to parse, the command prints the inference notice, reports the parse error and exits with status 1 before writing any files.
 
-Inference covers the exact current directory only: no parent directory is searched, so a directory *inside* a session (or above one) is not a session. An explicitly empty `-session` (an unset shell variable spliced into the flag) is a usage error rather than an omission. With neither an explicit `-session` nor a session manifest in the current directory, the command exits 2 naming both:
+Testimony searches only the current directory. An explicitly empty
+`-session` is a usage error. With neither `-session` nor a local manifest,
+the command exits with status 2. For example, `report` prints
 
 ```
 report: -session is required (no -session flag, and the current directory holds no regular manifest.json file)
@@ -34,28 +79,158 @@ report: -session is required (no -session flag, and the current directory holds 
 
 Resolution is the last of a command's invocation checks, so a run refused for any other flag reports only that flag and announces no session.
 
-`record` and `demo` are unaffected: they create sessions rather than operate on an existing one, and their `-out` root is a different flag with a different meaning — see [where a new session lands](#where-a-new-session-lands).
+`record`, `record clicks` and `sample` create new sessions. These commands and `open` use `-out` to select the [parent directory](#where-a-new-session-lands).
 
 ## Where a new session lands
 
-The two capture commands — `record` and `demo` — create a session under the `-out` root. That root defaults to `~/Testimony/sessions`, a fixed location resolved against the home directory at the moment of the run, so every session lands in the same place whatever directory the command was run from. The root, and any missing parent of it, is created on demand.
+`record`, `record clicks` and `sample` create a session under the `-out` root.
+`open` uses the same root for the browser library. The default is
+`~/Testimony/sessions`, resolved against the home directory at the time of
+the run. Testimony creates the root and any missing parents on demand.
 
-`-out DIR` overrides it per invocation and is used verbatim, relative or absolute: `-out sessions` keeps a project-local `sessions/` beside the working directory. It is the only override — there is no environment variable and no configuration file.
+`-out DIR` selects a relative or absolute path for one invocation.
+For example, `-out sessions` uses the `sessions/` folder inside the
+current directory. There is no separate configuration file or
+environment variable for the session root.
 
-When `-out` is omitted and the home directory cannot be resolved, the command refuses at status 2 rather than fall back to a relative root, since a session written beside whichever directory the operator was standing in is exactly what the fixed default exists to prevent:
+If the home directory is missing or relative, omitting `-out` gives
+exit status 2. For example, with `HOME` unset, `record` reports
 
 ```
 record: -out is required (the default root ~/Testimony/sessions cannot be resolved: $HOME is not defined); pass -out DIR
 ```
 
-Both commands print the session directory they created, as the real path, in their start-up output.
+`record` and `record clicks` print the session directory on start-up. `sample` prints commands containing the new directory once the report is ready.
 
-## `testimony demo`
-
-Serves the instrumented demo app and captures a session.
+## `testimony sample`
 
 ```
-testimony demo [-addr :8737] [-out ~/Testimony/sessions]
+testimony sample [-out ~/Testimony/sessions]
+```
+
+Creates a new `sample-` directory with a unique suffix under the selected
+root. The command copies a synthetic transcript, interactions, findings,
+test drafts and references with a matching manifest. It includes 82 seconds
+of synthetic narration (`audio.wav`) and a matching screen recording
+(`screen.webm`). It runs the same merge and report generation as
+`testimony merge` and `testimony report` with the default window.
+Each invocation leaves existing directories untouched.
+
+The command prints the speech and event counts and commands to open the
+library, read `report.md` and render the accepted test cases. If the parent
+path contains a character the terminal cannot display, the instructions
+name the new folder and give commands to run inside it. The installed
+executable contains all the inputs. No checkout, network, recording
+permission or transcription tools are required.
+
+## `testimony status`
+
+```
+testimony status [-session DIR] [-no-color]
+```
+
+Shows the session name, app and participant when present, the number of pending
+items in each queue and one command to run. The session name must contain
+visible text. The counts use the latest human
+decision on each record. The first non-empty queue determines the suggestion.
+
+| Pending items | Suggested action |
+|---|---|
+| Unverified findings | `review -guided` |
+| Proposed test drafts | `review tests -guided` |
+| Proposed code references | `review refs -guided` |
+
+With no pending reviews, a non-empty timeline usually leads to `report`.
+When `transcript.jsonl` or `interactions.jsonl` is newer than the timeline,
+`status` compares its records with the saved entries. A newer manifest also
+triggers the interaction check because `t0_epoch_ms` sets the start of the
+session clock. Empty streams do not trigger a merge suggestion.
+
+A difference in the transcript, interactions or their timing leads to
+`merge`. An identical re-import or a change to the app name alone leads to
+`report`. If a file copy preserves an older modification time, run `merge`
+explicitly to include any changes.
+
+`status` never rebuilds the timeline. Running `merge` replaces it from the
+available inputs. Keep a copy of any independent edits before merging.
+
+Without a non-empty timeline, audio awaiting a transcript leads to
+`transcribe`, and transcript or interaction records lead to `merge`.
+An empty session points to transcription help. A busy session or a read
+error exits with status 1.
+
+In a terminal, the start screen and `testimony open` show a three-line
+logo. `testimony --help` and `testimony status` use a one-line version.
+The summary writes to standard output. Redirected output omits the logo
+and colour. The `-no-color` flag suppresses colour for `status`. A
+non-empty `NO_COLOR` or a missing, empty or `dumb` value of `TERM`
+disables colour for all four views. A non-UTF-8 locale uses an ASCII logo and a slash
+between the app and participant.
+
+## `testimony open`
+
+```
+testimony open [-out ~/Testimony/sessions] [-no-open]
+               [-model large-v3-turbo] [-language en]
+```
+
+Serves the [local interface](../how-to/use-the-local-interface.md) on a
+loopback port chosen at launch. Prints the URL and library directory to standard output
+and opens the address in the default browser. The server runs until interrupted.
+Closing the browser leaves the server running.
+
+An interactive terminal shows the logo, address, library, and stop key.
+A non-empty `NO_COLOR` or a dumb terminal disables colour.
+Redirected output uses plain text with the address on the first line.
+
+| Flag | Meaning |
+|---|---|
+| `-out DIR` | Library root. Each visible, direct subdirectory with a readable session manifest is a separate session. Directory symlinks are excluded. |
+| `-no-open` | Prints the URL without starting a browser. |
+| `-model NAME` | Installed whisper.cpp model name or path to a ggml file. The default is `large-v3-turbo`. |
+| `-language CODE` | Spoken language for local recognition. The default is `en`. |
+
+The browser records up to two hours of audio or imports a compatible file
+of up to 256 MiB and two hours. It converts audio to 16 kHz mono PCM.
+Video is optional. A supported browser records one chosen tab or window
+without system audio. The video limit is 512 MiB. A video import requires
+the accompanying microphone recording.
+
+Transcript and interaction files each have a 16 MiB limit. Importing a log
+requires its original session start time in epoch milliseconds. A log added
+during a recording uses the recording's start time.
+
+Only transcription requires `whisper-cli` and a local model. One transcription
+runs at a time per server. The interface preserves existing transcripts
+and findings. It replaces a timeline during transcription only when the
+timeline matches the merge of the saved interaction log alone.
+**Speech setup** checks the engine and model files. Selecting **Use Tiny
+English** uses `~/models/ggml-tiny.en.bin` for English speech in that tab.
+The launch settings stay in effect for other tabs.
+
+The default `report` window of 2.5 seconds on either side of a sentence
+also determines its nearby actions and replay interval. **Export** offers
+a Markdown report or a [complete session ZIP](session-directory.md#session-exports)
+as soon as a recording is saved. Without a timeline, the browser report
+includes session details and recording links. The `report` command
+requires a timeline.
+**Analysis request** downloads a separate text request. Imported findings
+have an unrecorded backend and no model name. Decisions append to
+`findings.jsonl`.
+
+## `testimony record clicks`
+
+First check that `testimony --help` lists `record clicks`. **On v0.4.0,
+use `testimony demo` for clicks only.** That release can start the
+microphone even with `testimony record clicks --help`.
+
+`testimony record clicks` serves the demo app and captures browser
+interactions without using the microphone. To capture voice as well,
+use a separate recorder or [`testimony record -demo`](#testimony-record)
+on macOS.
+
+```
+testimony record clicks [-addr :8737] [-out ~/Testimony/sessions]
 ```
 
 | Flag | Default | Meaning |
@@ -70,7 +245,11 @@ Behaviour: creates a new session directory named after the current time (`YYYY-M
 
 Both accept POST only (405 otherwise) and require a loopback remote peer, a loopback `Host`, and — when an `Origin` header is present — a loopback origin, and `Content-Type: application/json` (403 for any of the first three, 415 for the last). This guards the unauthenticated write endpoints against cross-site and DNS-rebinding forgery, and against a non-browser client on the same network simply forging a loopback `Host`. They return 204 on success and 400 on malformed bodies; `/api/interactions` also refuses with 400 any record `merge` would refuse — a body that is not a JSON object, or one missing the required `t` (a positive epoch-millisecond time on a plausible session clock) or `kind`. `POST /api/interactions` limits the body to 4 MiB — the readable JSONL line limit, since one request becomes one line — and also refuses with 413 a record that fits that limit alone but whose timeline entry would not once `merge` wraps it (a `src`/`id`/`payload` envelope on the session-relative clock, see [`timeline.jsonl`](session-directory.md#timelinejsonl)), one that would push `interactions.jsonl` past the session's 16 MiB total-size limit, or one whose own timeline entry would push the session's merged `timeline.jsonl` past that same limit even while `interactions.jsonl` itself stays under it (see [`session-directory.md`](session-directory.md)); `POST /api/events` limits the batch body to 8 MiB, refusing with 413 a batch over that cap or a batch element that would itself exceed the 4 MiB line limit — `events.rrweb.jsonl` is archival and carries no total-size cap. A body that passes every check but fails to append (a filesystem error) answers 500 rather than a false 204. Both paths are exact: any other `/api/…` path answers 404, and every other path serves the demo page to GET and HEAD, answering 405 (`Allow: GET, HEAD`) to any other method — so a capture post that misses an endpoint by a character is refused rather than answered with the page. Every refused capture write is logged to stderr, the operator's only signal, since the page posts via `sendBeacon`, which surfaces no status. The command blocks until interrupted (`Ctrl+C`).
 
-The loopback remote-peer requirement means an explicit non-loopback `-addr` host (e.g. `0.0.0.0:8737`) serves the page to other devices but refuses their capture posts — even one that sends a loopback `Host` — so only the machine running `record`/`demo` itself can ever write evidence; the command warns at startup that such a bind serves the page only.
+With an explicit non-loopback `-addr` host (e.g. `0.0.0.0:8737`), other
+devices can view the page. The server refuses their capture posts even if
+they send a loopback `Host`. Only the computer running `record clicks`
+or `record -demo` can write evidence. The command warns about this limit
+at start-up.
 
 ## `testimony transcribe`
 
@@ -96,7 +275,9 @@ testimony transcribe [-session DIR] [-audio FILE]
 | `-vad` | `auto` | (whisperx) VAD method: `auto`, `silero`, or `pyannote`. `auto` picks `silero`; `pyannote` fails under newer torch versions |
 | `-offset` | derived | audio-to-session clock offset in seconds. When not given: with `-audio` naming a file other than the session's own `audio.wav`, derived from the recording's creation time minus the manifest's `t0_epoch_ms`, or 0 when derivation is impossible; without it (including `-audio audio.wav`), read back from `audio.offset.json` when the session has one, else 0. A non-finite value, or one beyond ±10⁹ seconds (the bound every derived or persisted offset already meets), is a usage error |
 
-Behaviour: reads `manifest.json` (required). With `-audio`, requires ffmpeg on PATH and converts the recording to 16 kHz mono `audio.wav` in the session directory; without it (or when `-audio` points at the session's own `audio.wav`), it uses the existing `audio.wav` in place and skips the conversion. It then runs the engine, applies the offset, and writes `transcript.jsonl`. While the engine is still running, a status line ("`whisperx: still running (Ns elapsed)`" or the `whisper-cli` equivalent) prints every 5 seconds, since a CPU-only run can otherwise sit silent for minutes with no other output. Always prints the offset it used and its provenance — one of:
+The `-model`, `-language` and `-compute_type` flags require non-blank values. The command reads the session manifest. With an external `-audio` file, ffmpeg converts the recording to a temporary 16 kHz mono WAV. The engine reads this file. With no `-audio`, or a path to the session's own `audio.wav`, it reads the session recording in place. The command checks the transcript and its combined timeline size with readable interactions before replacing the session files. A conversion or engine failure leaves the original audio, offset and transcript intact. A failed publication attempts to restore the prior files and reports any restoration error.
+
+While the engine is still running, a status line ("`whisperx: still running (Ns elapsed)`" or the `whisper-cli` equivalent) prints every 5 seconds, since a CPU-only run can otherwise sit silent for minutes with no other output. Always prints the offset it used and its provenance — one of:
 
 - `from -offset flag` — the explicit flag, which always wins;
 - `derived: audio creation_time − manifest t0` — derived for an external recording;
@@ -108,7 +289,11 @@ It then prints `transcribed N utterances → <path>`. With an `-audio` that name
 
 ## `testimony import`
 
-Imports an operator-recorded terminal session — an [asciinema](https://asciinema.org) recording — into the session's `interactions.jsonl` on the shared session clock, and keeps the raw cast in the session as `terminal.cast`. It is `transcribe -audio`'s peer for the terminal: the CLI never runs the recorder, so the operator records their own shell and hands the file over afterwards. Nothing here spawns a process, allocates a pty, or touches the network, and `record` is unaffected — there is no `-terminal` flag and no change to how a session ends.
+Imports an [asciinema](https://asciinema.org) recording into the
+session's `interactions.jsonl`. Testimony aligns terminal output with
+the session clock and preserves the original file as `terminal.cast`.
+The command reads an existing recording locally. It never starts a
+terminal recorder.
 
 ```
 testimony import [-session DIR] [-cast FILE] [-offset SECONDS]
@@ -122,15 +307,19 @@ testimony import [-session DIR] [-cast FILE] [-offset SECONDS]
 
 **What is read.** Both asciicast formats are accepted and told apart by the header's `version` field: **v2** event times are absolute seconds since recording start, **v3** event times are intervals since the previous event, reconstructed by a running sum. Both are reconstructed onto one exact integer clock — microseconds, which is finer than either format writes — so the same recording in either format yields byte-identical records, and the operator never has to state which their recorder wrote. Any other version is refused by name. The header's `version` and `timestamp` are the only fields read; every other one is ignored, since both formats are extensible. A cast is read within two bounds: 16 MiB for a single line and 64 MiB for the whole file.
 
-**Which events are kept.** Only `o` (output) becomes records. `i` (input), `r` (resize), `m` (marker), `x` (exit), and any code this importer does not recognise are dropped and counted by code, with the counts printed. Dropping input is unconditional: a cast recorded with input capture still cannot put keystrokes into the derived text. An unrecognised code is dropped rather than refused, so a later asciicast revision does not make its casts unimportable.
+**Which events are kept.** Only `o` (output) events contribute to
+`interactions.jsonl`. The importer skips `i` (input), `r` (resize),
+`m` (marker), `x` (exit) and unrecognised events, then prints the
+counts by code. **Terminal output can include commands echoed by the
+shell.** The original `terminal.cast` also retains any recorded input.
 
-**How output becomes records.** A shell echoes a typed command back roughly one keystroke at a time, so adjacent output accumulates into one record per line the terminal displayed. A record closes at the first of: a **newline** (included in the record); an inter-event **gap of 250 ms** or more, which closes output that never ends in a newline, such as a bare prompt; a **span of 1 second** measured from the record's first event, so a record's stated time is never more than a second stale against `report`'s 2.5-second join window; or the JSONL line budget. A record's `t` is the instant its first rune arrived. Carriage returns are kept and are **not** a boundary, so a progress line redrawing over itself is one record holding its frames rather than one record per frame. A record whose text would render empty — a blank line, a lone carriage return — is dropped and counted.
+**How output becomes records.** A shell echoes a typed command back roughly one keystroke at a time, so adjacent output accumulates into one record per line the terminal displayed. A record closes at the first of: a **newline** (included in the record); an inter-event **gap of 250 ms** or more, which closes output that never ends in a newline, such as a bare prompt; a **span of 1 second** measured from the record's first event, so a record's stated time is never more than a second stale against `report`'s 2.5-second join window; or the JSONL line budget. A record's `t` is the instant its first rune arrived. Carriage returns are kept and are **not** a boundary, so a progress line redrawing over itself is one record holding its frames rather than one record per frame. The importer drops and counts blank records such as a lone carriage return. It keeps a record containing only a colour control even if the displayed text is empty.
 
 A single output event too large for the line limit is split across consecutive records at rune boundaries, so concatenating their text reproduces the event exactly and nothing is truncated. The budget is measured against the **encoded** length of the timeline entry `merge` will wrap the record in, because escaping is what consumes it: an escape byte costs six bytes encoded, and coloured output is dense in them.
 
-Records carry `t`, `kind`, and `text` and nothing else, with `kind` always `terminal_output` — a reserved kind (see [`interactions.jsonl`](session-directory.md#interactionsjsonl)). ANSI escape sequences are kept verbatim, because the record is evidence; `report` strips the escape byte at its own boundary, so recording with colour disabled (`NO_COLOR=1`) is the remedy for the printable residue. See [record a terminal session](../how-to/record-a-terminal-session.md).
+Records carry `t`, `kind`, and `text` and nothing else, with `kind` always `terminal_output` — a reserved kind (see [`interactions.jsonl`](session-directory.md#interactionsjsonl)). The saved records retain ANSI escape sequences verbatim. `report`, `analyze`, `draft tests`, `map code` and the browser omit complete ANSI CSI sequences when displaying terminal output. See [record a terminal session](../how-to/record-a-terminal-session.md).
 
-**The archival copy.** The cast is copied into the session as `terminal.cast`, staged into a temp file beside it before the records are written and renamed into place afterwards, so a failure anywhere before that rename leaves the session exactly as it was. An existing `terminal.cast`'s own file mode is preserved; a new one is created honouring the umask. With `-cast` omitted there is no copy at all.
+**The archival copy.** With an external `-cast`, the importer saves the exact bytes it reads as `terminal.cast`. It stages the archive and records together. If the final archive replacement fails, it rolls back the records and reports any restoration error. Read-only files stay untouched. A replacement preserves the existing file mode and a new file honours the umask. With `-cast` omitted there is no copy.
 
 **Re-running.** `interactions.jsonl` is rewritten whole and atomically: records from an earlier import (identified by their `terminal_output` kind, and nothing else) are dropped, every other line is kept byte-for-byte in its original order, and the new records are appended. So importing the same cast twice yields a byte-identical file, a `record -demo` session's clicks and inputs survive untouched, and a line this importer cannot decode at all is preserved as it stands. A session holds **one** terminal recording: importing a different cast replaces the first one's records and its `terminal.cast`.
 
@@ -177,7 +366,9 @@ Behaviour: reads `manifest.json` (required) and `timeline.jsonl`, plus `findings
 
 ## `testimony record`
 
-Managed capture: creates the session directory and manifest, starts the recorders, and runs until interrupted.
+On macOS, `testimony record` records the microphone. Add `-demo` to capture
+browser interactions in the same session. For clicks alone on macOS or
+Linux, use [`testimony record clicks`](#testimony-record-clicks).
 
 ```
 testimony record [-out ~/Testimony/sessions] [-app NAME] [-participant P1] [-commit HASH]
@@ -190,13 +381,13 @@ testimony record [-out ~/Testimony/sessions] [-app NAME] [-participant P1] [-com
 | `-app` | *(empty)* | application under test; with `-demo`, defaults to the demo app |
 | `-participant` | `P1` | participant pseudonym |
 | `-commit` | *(empty)* | build/commit hash under test |
-| `-task` | *(none)* | a task the participant will attempt; repeat the flag for several tasks. With `-demo` and no `-task`, the demo app's default task is seeded, matching a standalone `demo` session |
+| `-task` | *(none)* | a task the participant will attempt; repeat the flag for several tasks. With `-demo` and no `-task`, the demo app's default task is seeded, matching a standalone `record clicks` session |
 | `-video` | off | also capture the screen to `screen.mp4` (needs Screen Recording permission) |
 | `-no-video` | — | explicitly disable screen capture; this is the default, and it wins when both `-video` and `-no-video` are given |
 | `-demo` | off | also serve the instrumented demo app into the same session directory |
-| `-addr` | `:8737` | demo server listen address (with `-demo`) |
+| `-addr` | `:8737` | demo server listen address, requires `-demo` |
 
-Behaviour: creates a new session directory named after the current time (`YYYY-MM-DD_HHMMSS`) under the `-out` root and writes `manifest.json` (app, participant, tasks, commit, `t0_epoch_ms` set to now) through the same code path as `demo`, refusing the write if long `-task`/`-app` text would push it past its own 1 MiB size limit (see [`session-directory.md`](session-directory.md#manifestjson)). On macOS it captures the default microphone to `audio.wav` (16 kHz mono PCM, the canonical ASR input — no re-conversion needed downstream) and, with `-video`, the screen to `screen.mp4`; both recorders need ffmpeg on `PATH`. Audio-only is the default; `-video` opts in. With `-demo` it also serves the demo app so one command captures voice and clicks into the same directory.
+Behaviour: creates a new session directory named after the current time (`YYYY-MM-DD_HHMMSS`) under the `-out` root and writes `manifest.json` (app, participant, tasks, commit, `t0_epoch_ms` set to now) through the same code path as `record clicks`, refusing the write if long `-task`/`-app` text would push it past its own 1 MiB size limit (see [`session-directory.md`](session-directory.md#manifestjson)). On macOS the command probes devices before starting the session clock, then captures the default microphone to `audio.wav` (16 kHz mono PCM, the canonical ASR input — no re-conversion needed downstream) and, with `-video`, the screen to `screen.mp4`; both recorders need ffmpeg on `PATH`. Audio-only is the default; `-video` opts in. With `-demo` it also serves the demo app so one command captures voice and clicks into the same directory.
 
 The command blocks until interrupted (`Ctrl+C`). On SIGINT/SIGTERM — and on SIGHUP, so closing the terminal window mid-session finalises exactly like Ctrl+C — it sends each recorder an interrupt so it finalises its container, waits up to five seconds, and hard-kills only on timeout. It then validates each recorder's artefact — `audio.wav`, and `screen.mp4` with `-video` — and prints the exact next commands with the real session directory: with a usable `audio.wav` in place it offers `transcribe` → `merge` → `report` without `-audio`, because the recording is already present.
 
@@ -233,6 +424,12 @@ Emit behaviour: writes a single self-contained prompt — the rubric version hea
 
 Ingest behaviour: reads the answer from `FILE` (or stdin when `-`), accepting a top-level object with a `findings` array (optionally a `rubric`, which must be a known version) or a bare array. Ingest is the sole validation boundary and never trusts the model. Each finding is decoded with unknown fields disallowed, then checked against every schema rule (see [session directory reference](session-directory.md#findingsjsonl)): id format and uniqueness, `t` within the session, the `type`, `severity`, and `mode` enums, non-empty `evidence` of at most 64 ids with every id real and at least one spoken `utt-*` anchor, a `quote` that is a verbatim substring of one *cited* evidence utterance, and any `ui` selector/route matching a real event. Validation is transactional — all errors are reported at once and nothing is written on any failure. On success every finding is forced to `status: unverified`, `findings.jsonl` is written, and the command prints `validated N findings → <path>`, followed by the birth state and the provenance the run recorded (the exact forms are under **Provenance** below). An answer with no findings (a bare `[]`, `{"findings":[]}`, or a truncated file) is refused rather than written, so it cannot erase a prior `findings.jsonl`; an answer whose findings would together push `findings.jsonl` past the session's 16 MiB total-size limit is refused the same way (see [`session-directory.md`](session-directory.md)). Ingest refuses to overwrite a `findings.jsonl` that already holds verdict records — counting any `kind:"verdict"` line, even one whose value is outside the closed enum.
 
+Transcripts from other tools can retain their original speech IDs through
+merge and reporting. For analysis, the quoted speech needs a unique
+`utt-` ID such as `utt-001`. If the quote matches speech with a different
+ID format, the error names that ID. Correct it in `transcript.jsonl`,
+run `testimony merge` and use the corrected ID in the answer.
+
 **Provenance.** Every ingest writes one [provenance record](session-directory.md#findingsjsonl) as the **first** line of `findings.jsonl`, in the same write as the findings, so a findings file always states what produced it. The record carries the rubric version, the backend, the model when one was given, and the date. It is the operator's **declaration**: `analyze` never calls a model and has no way to observe where the emitted request ran, so it records what you tell it.
 
 With neither flag the record states `"backend":"unrecorded"` and the run says so on stderr before it reads the answer, so the choice is visible in the output of the run that made it (stated as an intention, because a run that then fails validation writes nothing):
@@ -253,14 +450,14 @@ A re-ingest replaces the provenance record together with the findings it accompa
 
 For the fully local route end to end, see [Analyse a session locally](../how-to/analyse-locally.md).
 
-## `testimony draft-tests`
+## `testimony draft tests`
 
-The regression-test drafting layer. Like `analyze`, `draft-tests` never calls a model, holds no keys, and adds no network dependency: it *emits* a self-contained drafting request that any assistant (or a human) runs, then *ingests* and validates the JSON answer into `tests.jsonl`. A third mode *renders* the accepted drafts as Markdown test cases. The step sits downstream of verification, so only a finding a person already confirmed can be drafted from.
+The regression-test drafting layer. Like `analyze`, `draft tests` never calls a model, holds no keys, and adds no network dependency: it *emits* a self-contained drafting request that any assistant (or a human) runs, then *ingests* and validates the JSON answer into `tests.jsonl`. A third mode *renders* the accepted drafts as Markdown test cases. The step sits downstream of verification, so only a finding a person already confirmed can be drafted from.
 
 ```
-testimony draft-tests [-session DIR] [-window 10] [-out FILE]   # emit the request
-testimony draft-tests [-session DIR] -ingest FILE               # validate the answer → tests.jsonl
-testimony draft-tests [-session DIR] -render [-out FILE]        # render the accepted drafts
+testimony draft tests [-session DIR] [-window 10] [-out FILE]   # emit the request
+testimony draft tests [-session DIR] -ingest FILE               # validate the answer → tests.jsonl
+testimony draft tests [-session DIR] -render [-out FILE]        # render the accepted drafts
 ```
 
 | Flag | Default | Meaning |
@@ -271,9 +468,9 @@ testimony draft-tests [-session DIR] -render [-out FILE]        # render the acc
 | `-ingest` | *(off)* | ingest mode: validate the answer JSON at `FILE` (or `-` for stdin) into `tests.jsonl` |
 | `-render` | *(off)* | render mode: write Markdown test cases for the accepted drafts |
 
-`draft-tests` runs in exactly one mode: emit (neither `-ingest` nor `-render`), ingest (`-ingest`), or render (`-render`). `-ingest` combines with neither `-out` nor `-render`; `-out` pairs with emit or render. `-window` belongs to emit alone — ingest validates against the findings and render reads only what is on disk — so passing it with `-ingest` or `-render` is a usage error rather than a silently ignored flag. A non-finite `-window` is a usage error too, as it is for `report`; a negative one is legitimate and narrows the window.
+`draft tests` runs in exactly one mode: emit (neither `-ingest` nor `-render`), ingest (`-ingest`), or render (`-render`). `-ingest` combines with neither `-out` nor `-render`; `-out` pairs with emit or render. `-window` belongs to emit alone — ingest validates against the findings and render reads only what is on disk — so passing it with `-ingest` or `-render` is a usage error rather than a silently ignored flag. A non-finite `-window` is a usage error too, as it is for `report`; a negative one is legitimate and narrows the window.
 
-Emit reads `manifest.json`, `findings.jsonl`, and `timeline.jsonl`; ingest reads `manifest.json` and `findings.jsonl` only, because drafts are validated against the *findings* rather than re-derived from the timeline; render reads `manifest.json`, `findings.jsonl`, and `tests.jsonl`. Emit hints to run `merge` first when the timeline is missing; every mode hints to run `analyze -ingest` first when there is no `findings.jsonl`, and ingest, render, and `review -kind tests` hint to run `draft-tests -ingest` first when there is no `tests.jsonl`.
+Emit reads `manifest.json`, `findings.jsonl`, and `timeline.jsonl`; ingest reads `manifest.json` and `findings.jsonl` only, because drafts are validated against the *findings* rather than re-derived from the timeline; render reads `manifest.json`, `findings.jsonl`, and `tests.jsonl`. Emit hints to run `merge` first when the timeline is missing; every mode hints to run `analyze -ingest` first when there is no `findings.jsonl`, and render and `review tests` hint to run `draft tests -ingest` first when there is no `tests.jsonl`.
 
 **Eligibility.** A finding may be drafted from when its effective status is `confirmed` and its `mode` is not `B`. Effective status is the same computation `review` and `report` use, so a later verdict overriding an earlier one is honoured: a finding confirmed and then rejected is not eligible, and one rejected and then confirmed is. `unverified`, `rejected`, and `duplicate` findings are never eligible — including a `duplicate` whose target is confirmed, since the canonical finding carries the evidence. The finding's `type` is *not* filtered: the request carries it so the model can calibrate, and a draft with nothing to regress against is what the reject decision is for.
 
@@ -289,19 +486,21 @@ Render behaviour: writes one Markdown test-case block per draft whose effective 
 
 ```
 testimony: no confirmed findings to draft tests from (5 findings: 0 confirmed, 2 unverified, 1 duplicate, 2 rejected); confirm one with `testimony review -session ~/Testimony/sessions/x` first
-testimony: no accepted test drafts to render (3 drafts: 0 accepted, 0 edited, 2 proposed, 1 rejected); accept one with `testimony review -session ~/Testimony/sessions/x -kind tests` first
+testimony: no accepted test drafts to render (3 drafts: 0 accepted, 0 edited, 2 proposed, 1 rejected); accept one with `testimony review tests -session ~/Testimony/sessions/x` first
 ```
 
 The first applies to emit and to ingest, and on ingest it fires before a byte of the answer is read: with no eligible finding, every draft in the answer would fail the same rule. The second keeps `-out FILE` from truncating an existing test plan into an empty document.
 
-## `testimony map`
+Interactive review offers undecided records only. If all eligible findings or drafts have decisions, a correction requires an explicit finding or test ID. A mode B finding cannot be drafted into a test.
 
-The codebase-mapping layer. Like `analyze` and `draft-tests`, `map` never calls a model, holds no keys, and adds no network dependency: it *emits* a self-contained mapping request that any assistant (or a human) resolves against the application's repository, then *ingests* and validates the JSON answer into `refs.jsonl`. A third mode *renders* an issue draft per mapped finding as Markdown. The step sits downstream of verification, so only a finding a person already confirmed, and only one that carries a selector or route anchor, can be mapped. Resolution is the host's job: the CLI hands over the anchor and the repository path, never greps or reads a router table, and opens the repository only to verify at ingest that a returned path exists and a line is in range. It never writes into the repository.
+## `testimony map code`
+
+The codebase-mapping layer. Like `analyze` and `draft tests`, `map code` never calls a model, holds no keys, and adds no network dependency: it *emits* a self-contained mapping request that any assistant (or a human) resolves against the application's repository, then *ingests* and validates the JSON answer into `refs.jsonl`. A third mode *renders* an issue draft per mapped finding as Markdown. The step sits downstream of verification, so only a finding a person already confirmed, and only one that carries a selector or route anchor, can be mapped. Resolution is the host's job: the CLI hands over the anchor and the repository path, never greps or reads a router table, and opens the repository only to verify at ingest that a returned path exists and a line is in range. It never writes into the repository.
 
 ```
-testimony map [-session DIR] -repo DIR [-window 10] [-out FILE]   # emit the request
-testimony map [-session DIR] -repo DIR -ingest FILE               # validate the answer → refs.jsonl
-testimony map [-session DIR] -render [-out FILE]                  # render an issue draft per mapped finding
+testimony map code [-session DIR] -repo DIR [-window 10] [-out FILE]   # emit the request
+testimony map code [-session DIR] -repo DIR -ingest FILE               # validate the answer → refs.jsonl
+testimony map code [-session DIR] -render [-out FILE]                  # render an issue draft per mapped finding
 ```
 
 | Flag | Default | Meaning |
@@ -313,15 +512,15 @@ testimony map [-session DIR] -render [-out FILE]                  # render an is
 | `-ingest` | *(off)* | ingest mode: validate the answer JSON at `FILE` (or `-` for stdin) into `refs.jsonl` |
 | `-render` | *(off)* | render mode: write an issue draft per mapped finding as Markdown |
 
-`map` runs in exactly one mode: emit (neither `-ingest` nor `-render`), ingest (`-ingest`), or render (`-render`). `-ingest` combines with neither `-out` nor `-render`; `-out` pairs with emit or render. `-window` belongs to emit alone, so passing it with `-ingest` or `-render` is a usage error, and a non-finite `-window` is a usage error too; a negative one is legitimate and narrows the window. `-repo` is required for emit and ingest and refused with `-render`, which reads only what is on disk in the session. A `-repo` that is not an existing directory, or an explicitly empty value, is refused at exit 2. In emit mode an `-out` that resolves inside the session directory is refused at exit 2 as well: the request names the repository's absolute path, and a session directory is an exchange unit, so the request must live outside it.
+`map code` runs in exactly one mode: emit (neither `-ingest` nor `-render`), ingest (`-ingest`), or render (`-render`). `-ingest` combines with neither `-out` nor `-render`; `-out` pairs with emit or render. `-window` belongs to emit alone, so passing it with `-ingest` or `-render` is a usage error, and a non-finite `-window` is a usage error too; a negative one is legitimate and narrows the window. `-repo` is required for emit and ingest and refused with `-render`, which reads only what is on disk in the session. A `-repo` that is not an existing directory, or an explicitly empty value, is refused at exit 2. In emit mode an `-out` that resolves inside the session directory is refused at exit 2 as well: the request names the repository's absolute path, and a session directory is an exchange unit, so the request must live outside it.
 
-Emit reads `manifest.json`, `findings.jsonl`, and `timeline.jsonl`; ingest reads `manifest.json`, `findings.jsonl`, and the repository (existence and line counts only); render reads `manifest.json`, `timeline.jsonl`, `findings.jsonl`, and `refs.jsonl`. Emit and render hint to run `merge` first when the timeline is missing; every mode hints to run `analyze -ingest` first when there is no `findings.jsonl`; render and `review -kind refs` hint to run `map -ingest` first when there is no `refs.jsonl`.
+Emit reads `manifest.json`, `findings.jsonl`, and `timeline.jsonl`; ingest reads `manifest.json`, `findings.jsonl`, and the repository (existence and line counts only); render reads `manifest.json`, `timeline.jsonl`, `findings.jsonl`, and `refs.jsonl`. Emit and render hint to run `merge` first when the timeline is missing; every mode hints to run `analyze -ingest` first when there is no `findings.jsonl`; render and `review refs` hint to run `map code -ingest` first when there is no `refs.jsonl`.
 
-**Eligibility.** A finding may be mapped when its effective status is `confirmed`, its `mode` is not `B`, and its `ui` carries a non-empty `selector` or `route`. Effective status is the same computation `review`, `report`, and `draft-tests` use, so a later verdict overriding an earlier one is honoured. `unverified`, `rejected`, and `duplicate` findings are never eligible, and neither is a confirmed finding with no anchor: a terminal-session finding carries no `ui`, so a session of terminal findings has nothing `map` can hand over.
+**Eligibility.** A finding may be mapped when its effective status is `confirmed`, its `mode` is not `B`, and its `ui` carries a non-empty `selector` or `route`. Effective status is the same computation `review`, `report`, and `draft tests` use, so a later verdict overriding an earlier one is honoured. `unverified`, `rejected`, and `duplicate` findings are never eligible, and neither is a confirmed finding with no anchor: a terminal-session finding carries no `ui`, so a session of terminal findings has nothing `map code` can hand over.
 
 Emit behaviour: writes a single self-contained prompt: the rubric version header (`testimony-coderefs/v1`), the proposal stance, the per-field instructions, the rubric body (field definitions, how to read each finding record, and the hard constraints ingest enforces), the repository path as the host will open it, the session context (session, app, participant, tasks), then, per eligible finding in id order, a prose header naming its id, type, severity, clock, selector and route, and the date of the verdict that confirmed it, its own record verbatim in a ```jsonl fence, and its event window in a second fence, followed by the required output shape with a worked example. The repository path is the one place an absolute local path appears in an emitted request; it is written to stdout or to an `-out` outside the session directory, and the command refuses an `-out` inside it. Nothing in the session directory is mutated. With `-out FILE` the prompt goes to a file and the command prints `wrote <path>`; otherwise it prints to stdout.
 
-The **event window** is the same one `draft-tests` emits, computed by the same helper: every timeline entry between the earliest cited evidence entry's start minus `-window` and the latest cited entry's end plus `-window`, in time order.
+The **event window** is the same one `draft tests` emits, computed by the same helper: every timeline entry between the earliest cited evidence entry's start minus `-window` and the latest cited entry's end plus `-window`, in time order.
 
 Ingest behaviour: reads the answer from `FILE` (or stdin when `-`), accepting a top-level object with a `refs` array (optionally a `rubric`, which must be a known version) or a bare array. Ingest is the sole validation boundary and never trusts the model. Each reference is decoded with unknown fields disallowed (a `confidence` field is refused, because ingest cannot validate a model-asserted word), then checked against every schema rule (see [session directory reference](session-directory.md#refsjsonl)): id format and uniqueness, a `finding` that is currently confirmed and carries an anchor, a `session` equal to the manifest's, a `role` in the closed set, a `path` that is repo-relative and names an existing regular file under `-repo`, and, when a `line` is given, a line within that file's length. Validation is transactional: all errors are reported at once and nothing is written on any failure. On success every reference is forced to `status: proposed`, `refs.jsonl` is written, and the command prints `validated N references → <path> (all proposed)`. An answer with no references (a bare `[]`, `{"refs":[]}`, or a truncated file) is refused rather than written, so it cannot erase a prior `refs.jsonl`; so is an answer carrying more than 1000 references, refused before any is checked because each check reads the repository, and an answer whose references would together push `refs.jsonl` past the session's 16 MiB total-size limit. The `path` written to `refs.jsonl` is the checked form: control and invisible characters stripped and surrounding whitespace trimmed, so the record names the file the boundary opened. Ingest refuses to overwrite a `refs.jsonl` that already holds decision records, counting any `kind:"decision"` line, even one whose value is outside the closed enum.
 
@@ -333,38 +532,77 @@ Render behaviour: writes one Markdown block per mapped finding (a finding that a
 
 ```
 testimony: no mappable finding in 5 findings: 1 confirmed (0 with a selector or route), 3 unverified, 0 duplicate, 1 rejected; a finding is mappable when its verdict is confirmed and it carries a selector or route (confirm one with `testimony review -session ~/Testimony/sessions/x` first)
-testimony: no mapped finding to render (1 references: 0 accepted, 1 proposed, 0 rejected, none naming a finding in findings.jsonl); ingest a mapping answer with `testimony map -session ~/Testimony/sessions/x -repo DIR -ingest FILE` first
+testimony: no mapped finding to render (1 references: 0 accepted, 1 proposed, 0 rejected, none naming a finding in findings.jsonl); ingest a mapping answer with `testimony map code -session ~/Testimony/sessions/x -repo DIR -ingest FILE` first
 ```
 
 The first applies to emit and to ingest, and on ingest it fires before a byte of the answer is read. The anchored count beside the confirmed count tells a session with no confirmed finding from one whose confirmed findings carry no selector or route. The second keeps `-out FILE` from truncating an existing file into an empty document.
 
+A verdict cannot add a selector or route or make a mode B finding eligible. A `refs.jsonl` with human decisions cannot be replaced by ingest.
+
 ## `testimony review`
 
-The one human-decision verb, across all three record families. With `-kind findings` (the default) it records a verdict on each candidate finding; with `-kind tests` it records an accept / edit / reject decision on each drafted regression test; with `-kind refs` it records an accept / reject decision on each proposed code reference. Either way the decision is *appended*, to `findings.jsonl`, `tests.jsonl`, or `refs.jsonl`, without ever rewriting the machine record in place, so the record's birth state and the full decision history are retained as the precision measure.
+`testimony review` defaults to `testimony review findings`. Each decision
+appends a record to the corresponding file, preserving the original
+proposal and the full decision history.
+
+| Queue | Decisions | File |
+|---|---|---|
+| `review findings` | Confirm, reject or mark as a duplicate | `findings.jsonl` |
+| `review tests` | Accept, edit or reject a test draft | `tests.jsonl` |
+| `review refs` | Accept or reject a proposed code reference | `refs.jsonl` |
 
 ```
-testimony review [-session DIR] [-kind findings|tests|refs]
-testimony review [-session DIR] -finding F-NNN -verdict confirmed|rejected|duplicate-of-F-NNN
-testimony review [-session DIR] -kind tests -test T-NNN -decision accepted|rejected
-testimony review [-session DIR] -kind tests -test T-NNN -decision edited -edit FILE
-testimony review [-session DIR] -kind refs [-repo DIR] -ref R-NNN -decision accepted|rejected
+testimony review [findings|tests|refs] [-session DIR] [-guided]
+testimony review refs [-session DIR] [-guided] [-repo DIR]
+testimony review [findings] [-session DIR] -finding F-NNN -verdict confirmed|rejected|duplicate-of-F-NNN
+testimony review tests [-session DIR] -test T-NNN -decision accepted|rejected
+testimony review tests [-session DIR] -test T-NNN -decision edited -edit FILE
+testimony review refs [-session DIR] -ref R-NNN -decision accepted|rejected
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `-session` | *(inferred)* | session directory; when omitted, the current directory if it holds a Testimony session `manifest.json` (see [session directory inference](#session-directory-inference)) |
-| `-kind` | `findings` | which record family to review: `findings`, `tests`, or `refs` |
-| `-finding` | *(interactive)* | non-interactive: the finding to judge (`F-NNN`), `-kind findings` only |
-| `-verdict` | *(interactive)* | non-interactive: `confirmed`, `rejected`, or `duplicate-of-F-NNN`, `-kind findings` only |
-| `-test` | *(interactive)* | non-interactive: the test draft to decide (`T-NNN`), `-kind tests` only |
-| `-decision` | *(interactive)* | non-interactive: `accepted`, `edited`, or `rejected` with `-kind tests`; `accepted` or `rejected` with `-kind refs` |
-| `-edit` | *(off)* | with `-decision edited`: the replacement fields as a JSON object at `FILE` (or `-` for stdin), `-kind tests` only |
-| `-ref` | *(interactive)* | non-interactive: the reference to decide (`R-NNN`), `-kind refs` only |
-| `-repo` | *(off)* | `-kind refs`, interactive walk only: the application's repository root, read only, so the walk can show the source around each reference's line; refused alongside `-ref`, which shows no source |
+| `-guided` | *(off)* | explain choices and confirm each decision in a terminal |
+| `-kind` | `findings` | alternative to naming a queue after `review`. Accepts `findings`, `tests` or `refs` |
+| `-finding` | *(interactive)* | finding to judge (`F-NNN`) in `review findings` |
+| `-verdict` | *(interactive)* | `confirmed`, `rejected` or `duplicate-of-F-NNN` in `review findings` |
+| `-test` | *(interactive)* | test draft to judge (`T-NNN`) in `review tests` |
+| `-decision` | *(interactive)* | `accepted` or `rejected` in `review tests` and `review refs`. Only `review tests` accepts `edited` |
+| `-edit` | *(off)* | replacement fields as a JSON object at `FILE` (or `-` for stdin) with `review tests -decision edited` |
+| `-ref` | *(interactive)* | reference to judge (`R-NNN`) in `review refs` |
+| `-repo` | *(off)* | application's repository root for interactive `review refs`. Testimony reads the source around each reference's line |
 
-A flag belonging to another record family is a usage error, not a silently ignored value: `-finding` or `-verdict` with `-kind tests` or `-kind refs`; `-test`, `-decision` or `-edit` with `-kind findings`; `-test` or `-edit` with `-kind refs`; and `-ref` or `-repo` with `-kind findings` or `-kind tests`, each exit 2. So do an unknown `-kind`, a `-test` that is not `T-NNN`, a `-ref` that is not `R-NNN`, a `-decision` outside the kind's enum (`edited` is refused with `-kind refs`), `-decision edited` without `-edit`, `-edit` alongside any other decision, a `-repo` that is not an existing directory, and `-repo` alongside `-ref`.
+`testimony review tests` and `testimony review -kind tests` select the same
+queue. Giving both a queue name and `-kind` exits with status 2, even if
+the names match. An unknown queue, a flag for another queue, a malformed
+finding, test or reference ID or an invalid decision also exits with status 2.
+`-decision edited` requires `-edit`. Other decisions forbid it. `-repo`
+requires an existing directory and is incompatible with `-ref`.
 
-### `-kind findings` (the default)
+The guided walk requires terminal input and output. It accepts a number,
+the first letter or the full name of a choice. `?` explains the controls.
+Enter skips the current item. A duplicate includes its target in the
+confirmation and an edited draft shows a preview. To save, type `y` or
+`yes` and press Enter. If input ends before Enter, the item stays pending.
+At confirmation, an empty line or `b` returns to the same item. Going back
+from an edit shows the original draft again. `q` ends the walk with the
+current item pending. Earlier decisions remain in the session.
+
+`-guided` is incompatible with `-finding`, `-verdict`, `-test`, `-decision`,
+`-edit` and `-ref`. It accepts `-repo` with `review refs`. Ordinary interactive
+review keeps its single-letter prompts and saves each valid choice directly.
+
+Both interactive modes check that the item is still pending before saving.
+If another reviewer decides it first, the command stops and leaves their
+decision in place. To correct a decision, use the explicit `-finding`,
+`-test` or `-ref` option. A test draft or code reference that names a
+different session from the manifest is refused. Records without a session
+identifier remain readable.
+
+If a prompt cannot be displayed or an answer cannot be read, review stops with status 1 without saving a decision for that prompt. Normal end of input ends the walk. If the command saves a decision but cannot print its confirmation, the error identifies the saved decision. There is no need to enter it again.
+
+### `review findings` (the default)
 
 Behaviour: loads findings and existing verdicts (hinting to run `analyze -ingest` first when there is no `findings.jsonl`) and computes each finding's effective status (every finding starts `unverified`; the last verdict for a finding wins).
 
@@ -372,32 +610,58 @@ Interactive (`review -session DIR`): walks the `unverified` findings in id order
 
 Non-interactive (`-finding F-003 -verdict confirmed`, or `-verdict duplicate-of-F-002`): validates that the finding exists, the verdict parses, and any duplicate target exists and differs; appends one verdict record and prints a one-line confirmation. A verdict may be appended even when one already exists (append-only correction; the latest wins), unless appending it would push `findings.jsonl` past the session's 16 MiB total-size limit, which both interactive and non-interactive `review` refuse (see [`session-directory.md`](session-directory.md)). The stored verdict enum is exactly `confirmed | rejected | duplicate`; `duplicate-of-F-NNN` is stored as `verdict: "duplicate"` with `of: "F-NNN"`.
 
-### `-kind tests`
+### `review tests`
 
-Behaviour: loads the test drafts and existing decisions (hinting to run `draft-tests -ingest` first when there is no `tests.jsonl`) and computes each draft's effective status — every draft starts `proposed`, decision records apply in file order, and the last one for a draft wins. A decision naming an unknown draft, or carrying a value outside the closed enum, is ignored rather than applied, so a draft never vanishes from both the walk and the plan.
+Behaviour: loads the test drafts and existing decisions (hinting to run `draft tests -ingest` first when there is no `tests.jsonl`) and computes each draft's effective status — every draft starts `proposed`, decision records apply in file order, and the last one for a draft wins. A decision naming an unknown draft, or carrying a value outside the closed enum, is ignored rather than applied, so a draft never vanishes from both the walk and the plan.
 
-Interactive (`review -session DIR -kind tests`): walks the `proposed` drafts in id order, printing each draft's id, its source finding with that finding's type, severity and clock, the title, the numbered steps, the expected and observed behaviour, and the participant's quote, then prompting `[a]ccept [e]dit [r]eject [s]kip [q]uit`. `e` asks for each editable field in turn showing the current value; a blank answer keeps it, and `steps` are read one per line until a blank line. A pass through the prompts that changes nothing prints `no changes; recorded as accepted.` and records `accepted`, because an `edited` decision with an empty edit records a change that did not happen. The character-device gate is the same as the findings walk's.
+Interactive (`review tests -session DIR`): walks the `proposed` drafts in id order, printing each draft's id, its source finding with that finding's type, severity and clock, the title, the numbered steps, the expected and observed behaviour, and the participant's quote, then prompting `[a]ccept [e]dit [r]eject [s]kip [q]uit`. `e` asks for each editable field in turn showing the current value; a blank answer keeps it, and `steps` are read one per line until a blank line. A pass through the prompts that changes nothing prints `no changes; recorded as accepted.` and records `accepted`, because an `edited` decision with an empty edit records a change that did not happen. The character-device gate is the same as the findings walk's.
 
-Non-interactive (`-kind tests -test T-001 -decision accepted`): validates that the draft exists and the decision parses, appends one decision record, and prints `recorded: T-001 accepted (<date>)`. `-decision edited` requires `-edit FILE` (or `-` for stdin), a JSON object holding the replacement fields — a subset of `title`, `steps`, `expected`, and `observed` with at least one member, each held to the draft's own rule for that field:
+Non-interactive (`review tests -test T-001 -decision accepted`): validates that the draft exists and the decision parses, appends one decision record, and prints `recorded: T-001 accepted (<date>)`. `-decision edited` requires `-edit FILE` (or `-` for stdin), a JSON object holding the replacement fields — a subset of `title`, `steps`, `expected`, and `observed` with at least one member, each held to the draft's own rule for that field:
 
 ```json
 {"title":"Saving a display name gives no confirmation","steps":["Open #general.","Click Save."]}
 ```
 
-The `edit` object is closed: one naming `id`, `finding`, `session`, `severity`, or `rationale_quote` is an error rather than a silently dropped key, so no edit can re-point a draft at different evidence. The only way to change the link is to reject the draft and ingest a new one. A decision may be appended even when one already exists (append-only correction; the latest wins), and the accepted and edited drafts are what [`draft-tests -render`](#testimony-draft-tests) puts in the test plan.
+Each supplied edit field must occur once and have a non-null value. An edit naming `id`, `finding`, `session`, `severity` or `rationale_quote` fails. Review cannot change a draft's link to its evidence. Any decision, including a rejection, blocks `draft tests -ingest` for that file. A [corrected draft](../how-to/draft-regression-tests.md#4-review-the-drafts) requires a separate working copy.
 
-### `-kind refs`
+A later decision for the same draft takes precedence. [`draft tests -render`](#testimony-draft-tests) includes accepted and edited drafts in the test plan.
 
-Behaviour: loads the references and existing decisions (hinting to run `map -ingest` first when there is no `refs.jsonl`) and computes each reference's effective status: every reference starts `proposed`, decision records apply in file order, and the last one for a reference wins. A decision naming an unknown reference, or carrying a value outside the closed enum, is ignored rather than applied.
+### `review refs`
 
-Interactive (`review -session DIR -kind refs [-repo DIR]`): walks the `proposed` references in id order, printing each reference's id, path, line and role, the finding it resolves, that finding's quote, anchor and clock, and, when `-repo` is given, the numbered source lines around the reference's line (two either side, the referenced line marked `>`), then prompting `[a]ccept [r]eject [s]kip [q]uit`. The source is read through the same containment rule ingest applies and never written; a path that fails it, or a file too large to show, prints a one-line note in place of the snippet and the walk continues. The character-device gate is the same as the findings walk's.
+Behaviour: loads the references and existing decisions (hinting to run `map code -ingest` first when there is no `refs.jsonl`) and computes each reference's effective status: every reference starts `proposed`, decision records apply in file order, and the last one for a reference wins. A decision naming an unknown reference, or carrying a value outside the closed enum, is ignored rather than applied.
 
-Non-interactive (`-kind refs -ref R-001 -decision accepted`): validates that the reference exists and the decision parses, appends one decision record, and prints `recorded: R-001 accepted (<date>)`. There is no `edited`: a wrong path is rejected and a corrected one is ingested, never patched, so a reference's `finding`, `session`, and `path` are unreachable by any later write. A decision may be appended even when one already exists (append-only correction; the latest wins), and every reference, whatever its status, is what [`map -render`](#testimony-map) lists under the finding's suspected files.
+Interactive (`review refs -session DIR [-repo DIR]`): walks the `proposed` references in id order, printing each reference's id, path, line and role, the finding it resolves, that finding's quote, anchor and clock, and, when `-repo` is given, the numbered source lines around the reference's line (two either side, the referenced line marked `>`), then prompting `[a]ccept [r]eject [s]kip [q]uit`. The source is read through the same containment rule ingest applies and never written; a path that fails it, or a file too large to show, prints a one-line note in place of the snippet and the walk continues. The character-device gate is the same as the findings walk's.
 
-## `testimony version`
+Non-interactive (`review refs -ref R-001 -decision accepted`) validates that the reference exists and the decision parses, appends one decision record and prints `recorded: R-001 accepted (<date>)`. Review cannot edit a reference's `finding`, `session` or `path`. Any decision, including a rejection, blocks `map code -ingest` for that file. A [corrected reference](../how-to/map-findings-to-code.md#4-review-the-references) requires a separate working copy.
 
-Prints `testimony <version>` — the version stamped at release, or `dev`.
+A later decision for the same reference takes precedence. [`map code -render`](#testimony-map-code) lists every reference under the finding's suspected files, whatever its status.
 
-## `testimony help`
+## `testimony --version`
 
-Prints the usage text (also `-h` or `--help`).
+Prints `testimony <version>` with the version stamped at release, or
+`testimony dev` for an unstamped build. The command also accepts the
+spellings `testimony version` and `testimony -version`.
+
+## `testimony --help`
+
+`testimony --help` prints a short overview. `testimony <verb> [noun] --help`
+prints the flags for one command. Both write to standard output and exit
+with status 0 without running the command.
+
+```sh
+testimony --help
+testimony record --help
+testimony review refs --help
+```
+
+`testimony help`, `testimony -h` and `testimony -help` also print the overview.
+`testimony help report` gives the same help as `testimony report --help`.
+
+## Command aliases
+
+| Command | Alias |
+|---|---|
+| `testimony open` | `testimony ui` |
+| `testimony record clicks` | `testimony demo` |
+| `testimony draft tests` | `testimony draft-tests` |
+| `testimony map code` | `testimony map` |
