@@ -22,7 +22,10 @@ func EventIDGrowth(nth int64) int64 {
 // transcript. Merge diagnoses malformed existing streams independently.
 func CheckImportSize(dir string, t0 int64, prior, records []Interaction) error {
 	path := filepath.Join(dir, session.TranscriptFile)
-	utts, _, _ := checkedUtterances(path)
+	utts, ids, _ := checkedUtterances(path)
+	if err := checkEventIDs(path, ids, prior, records); err != nil {
+		return err
+	}
 	return checkSize(t0, utts, prior, records)
 }
 

@@ -778,27 +778,44 @@ func readInputs(dir string, man session.Manifest) ([]Utterance, []Interaction, e
 		return nil, nil, err
 	}
 
-	// Test only IDs in the generated namespace. A future ordinal or an
-	// alternative spelling (ev-01, ev-0001) does not collide with ev-001.
-	if len(ints) > 0 {
-		// Match the first collision in timeline order, even on tied times.
-		first := 0
-		for id := range speechIDs {
-			suffix, ok := strings.CutPrefix(id, "ev-")
-			if !ok {
-				continue
-			}
-			n, err := strconv.Atoi(suffix)
-			if err != nil || n <= 0 || n > len(ints) || id != eventID(n) {
-				continue
-			}
-			if first == 0 || ints[n-1].T < ints[first-1].T || (ints[n-1].T == ints[first-1].T && n < first) {
-				first = n
-			}
-		}
-		if first != 0 {
-			return nil, nil, fmt.Errorf("%s: utterance id %q collides with a synthesized event id; utterance ids must stay outside the ev-NNN namespace", uttsPath, eventID(first))
-		}
+	if err := checkEventIDs(uttsPath, speechIDs, ints, nil); err != nil {
+		return nil, nil, err
 	}
 	return utts, ints, nil
+}
+
+// Import assigns IDs to retained events followed by the new terminal
+// output. Merge sees the same order in a single file.
+func checkEventIDs(path string, speechIDs map[string]int, prior, added []Interaction) error {
+	count := len(prior) + len(added)
+	if count == 0 {
+		return nil
+	}
+	// Test only exact generated IDs. Report the first collision by time,
+	// breaking ties in file order as merge does.
+	first := 0
+	var firstTime int64
+	for id := range speechIDs {
+		suffix, ok := strings.CutPrefix(id, "ev-")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(suffix)
+		if err != nil || n <= 0 || n > count || id != eventID(n) {
+			continue
+		}
+		var at int64
+		if n <= len(prior) {
+			at = prior[n-1].T
+		} else {
+			at = added[n-len(prior)-1].T
+		}
+		if first == 0 || at < firstTime || (at == firstTime && n < first) {
+			first, firstTime = n, at
+		}
+	}
+	if first != 0 {
+		return fmt.Errorf("%s: utterance id %q collides with a synthesized event id; utterance ids must stay outside the ev-NNN namespace", path, eventID(first))
+	}
+	return nil
 }

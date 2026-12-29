@@ -29,6 +29,44 @@ func TestImportChecksReadOnlyInteractionsBeforeScanning(t *testing.T) {
 	assertSessionUnchanged(t, dir, before)
 }
 
+func TestImportPreflightsSpeechAndEventIDs(t *testing.T) {
+	for _, tc := range []struct {
+		id        string
+		collision bool
+	}{
+		{"ev-001", true}, {"ev-\u200b002", true}, {"ev-003", false}, {"ev-01", false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			dir := newSession(t, testT0)
+			// Preserve one click. Replace the old output, which does not
+			// contribute to the number of new event IDs.
+			prior := []timeline.Interaction{{T: testT0, Kind: "click"}, {T: testT0, Kind: OutputKind, Text: "old"}}
+			if err := session.WriteJSONL(filepath.Join(dir, session.InteractionsFile), prior); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, session.TerminalCastFile), []byte("old archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := session.WriteJSONL(filepath.Join(dir, session.TranscriptFile), []timeline.Utterance{{ID: tc.id, T1: 1, Text: "Save"}}); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot(t, dir)
+			path := writeCast(t, `{"version":2}`, `[0,"o","new"]`)
+			_, err := Run(Options{SessionDir: dir, Cast: path, Log: io.Discard})
+			if tc.collision {
+				if err == nil || !strings.Contains(err.Error(), "collides") {
+					t.Errorf("want collision before import, got %v", err)
+				}
+				assertSessionUnchanged(t, dir, before)
+			} else if err != nil {
+				t.Fatal(err)
+			} else if _, n, err := timeline.Merge(dir); err != nil || n != 2 {
+				t.Fatalf("expected two events, got %d, %v", n, err)
+			}
+		})
+	}
+}
+
 func TestReimportSizesKeptLineAfterShorterPriorRecord(t *testing.T) {
 	path := filepath.Join(t.TempDir(), session.InteractionsFile)
 	value := strings.Repeat("Save", 64)
