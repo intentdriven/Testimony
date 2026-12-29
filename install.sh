@@ -1,23 +1,22 @@
 #!/bin/sh
-# testimony installer — https://github.com/REPPL/Testimony
+# testimony installer — https://github.com/intentdriven/Testimony
 #
 # Usage (one line):
-#   curl -fsSL https://raw.githubusercontent.com/REPPL/Testimony/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/intentdriven/Testimony/main/install.sh | sh
 #
 # Prefer to inspect first (recommended):
-#   curl -fsSLO https://raw.githubusercontent.com/REPPL/Testimony/main/install.sh
+#   curl -fsSLO https://raw.githubusercontent.com/intentdriven/Testimony/main/install.sh
 #   less install.sh && sh install.sh
 #
 # Passing flags through a pipe:
-#   curl -fsSL .../install.sh | sh -s -- --yes --dir "$HOME/bin"
+#   curl -fsSL https://raw.githubusercontent.com/intentdriven/Testimony/main/install.sh | sh -s -- --yes --dir "$HOME/bin"
 #
 # Flags:
 #   -d, --dir DIR     install directory (default: ~/.local/bin, or $TESTIMONY_INSTALL_DIR
 #                     when set — no admin rights needed)
 #   -y, --yes         non-interactive: accept each dependency's default install
-#                     choice (ffmpeg: brew if present, otherwise the local,
-#                     admin-free option; ASR: whisperx via uv, always — see
-#                     dep_asr for why)
+#                     choice (ffmpeg via brew if present or a compatible
+#                     local build where available, whisperx via uv)
 #       --no-deps     install the binary only; print dependency guidance and exit
 #       --version V   install release V instead of the default
 #   -h, --help        this text
@@ -27,7 +26,7 @@
 # are exactly what the release published). When an AUTHENTICATED `gh` (the GitHub
 # CLI) is available it ALSO runs `gh attestation verify` against the release
 # workflow's SLSA build-provenance (authenticity — cryptographic proof the tarball
-# was built by REPPL/Testimony's own release.yml, the strong anchor). A gh that
+# was built by intentdriven/Testimony's own release.yml, the strong anchor). A gh that
 # cannot attempt the verification — absent, too old to know attestations, or
 # unable to establish its authentication (which an unreachable API also causes
 # at the auth check) — means the install proceeds on the checksum alone, with
@@ -41,7 +40,7 @@
 
 set -eu
 
-REPO="REPPL/Testimony"
+REPO="intentdriven/Testimony"
 VERSION="v0.4.0"
 
 # Pinned OpenPGP fingerprint of the evermeet.cx ffmpeg publisher key
@@ -50,7 +49,11 @@ VERSION="v0.4.0"
 # signature happens to name — so an attacker-signed substitute build is refused.
 EVERMEET_FPR="20F6EA3E0CFD6B4C53447A73476C4B611A660874"
 
-INSTALL_DIR="${TESTIMONY_INSTALL_DIR:-$HOME/.local/bin}"
+INSTALL_DIR="${TESTIMONY_INSTALL_DIR:-}"
+ASR_DIR=""
+MEDIA_DIR=""
+local_bin="${HOME:+$HOME/.local/bin}"
+case "$local_bin" in ""|/*) ;; *) local_bin="$PWD/$local_bin" ;; esac
 ASSUME_YES=0
 NO_DEPS=0
 
@@ -58,16 +61,56 @@ say()  { printf '%s\n' "$*"; }
 err()  { printf 'install.sh: %s\n' "$*" >&2; }
 die()  { err "$*"; exit 1; }
 
+# Keep a failed release check fatal. Building from a trusted checkout is
+# an independent manual option, never an automatic fallback.
+release_error() {
+    err "$*"
+    [ -n "$dir_arg" ] || exit 1 # Cannot print a source command without a quoted directory.
+    die "To build from source, use Go 1.24 or later on macOS and Go 1.22 or later on Linux.
+Run this in a trusted checkout of https://github.com/$REPO:
+  ${dir_setup}GOBIN=$dir_arg go install ./cmd/testimony"
+}
+
 have() { command -v "$1" >/dev/null 2>&1; }
+installed_in() { [ -n "$1" ] && [ -f "$1/$2" ] && [ -x "$1/$2" ]; }
+escape_quotes() { printf '%s\n' "$1" | sed "s/'/'\\\\''/g"; }
+
+# Keep each command copyable as one line. For a directory containing a
+# newline, escape backslashes and line breaks, then have the receiving shell
+# append a dot so command substitution cannot strip trailing newlines.
+format_install_dir() {
+    dir_label=$INSTALL_DIR
+    dir_setup=""
+    dir_arg=""
+    have sed && have tr || return 0 # install_binary reports the missing utility.
+    case "$INSTALL_DIR" in
+        *'
+'*)
+            dir_label=$(printf '%s\n' "$INSTALL_DIR" |
+                LC_ALL=C sed -e 's/\\/\\\\/g' -e '$!s/$/\\n/' | tr -d '\n')
+            dir_setup="testimony_dir=\$(printf '%b.' '$(escape_quotes "$dir_label")') && "
+            dir_arg='"${testimony_dir%.}"'
+            testimony_cmd="${dir_setup}$dir_arg/testimony"
+            ;;
+        *)
+            quoted=$(escape_quotes "$INSTALL_DIR")
+            dir_arg="'$quoted'"
+            testimony_cmd="'$quoted/testimony'"
+            ;;
+    esac
+}
+
+# Permissions on /dev/tty do not imply a controlling terminal. Treat a
+# failed open, write, or read as no answer, without reading the script pipe.
+prompt() {
+    { printf '%s ' "$1" && IFS= read -r reply; } 2>/dev/null </dev/tty >/dev/tty
+}
 
 # Prompt via the terminal even when stdin is the pipe. Returns 0 for yes.
 # With --yes, always yes. With no terminal at all, always the safe default (no).
 ask() {
-    q="$1"
     [ "$ASSUME_YES" = 1 ] && return 0
-    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-        printf '%s [y/N] ' "$q" > /dev/tty
-        IFS= read -r reply < /dev/tty || reply=""
+    if prompt "$1 [y/N]"; then
         case "$reply" in [yY]|[yY][eE][sS]) return 0 ;; *) return 1 ;; esac
     fi
     return 1
@@ -80,9 +123,7 @@ choose() {
     q="$1"; a="$2"; b="$3"
     if [ "$ASSUME_YES" = 1 ]; then printf '%s' "$a"; return; fi
     if [ "$a" = "$b" ]; then opts="$a"; else opts="$a/$b"; fi
-    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-        printf '%s [%s/skip] ' "$q" "$opts" > /dev/tty
-        IFS= read -r reply < /dev/tty || reply=""
+    if prompt "$q [$opts/skip]"; then
         case "$reply" in
             "$a") printf '%s' "$a" ;;
             "$b") printf '%s' "$b" ;;
@@ -120,27 +161,43 @@ platform() {
 }
 
 install_binary() {
+    # Check the closest existing directory. Defer mkdir until verification succeeds.
+    parent=$INSTALL_DIR
+    while [ ! -e "$parent" ] && [ ! -L "$parent" ]; do
+        parent=${parent%/*}
+        [ -n "$parent" ] || parent=/
+    done
+    if [ ! -d "$parent" ]; then
+        die "$parent is not a directory. Please choose another --dir"
+    fi
+    if [ ! -w "$parent" ] || [ ! -x "$parent" ]; then
+        die "cannot write to $parent. Please choose another --dir"
+    fi
+    # mv treats an existing directory as a container for the staged file.
+    [ ! -d "$INSTALL_DIR/testimony" ] || die "$dir_label/testimony is a directory; choose another --dir"
+    for utility in tar install awk mkdir mv rm grep sed mktemp tr uname; do
+        have "$utility" || release_error "need the '$utility' utility to install a release archive"
+    done
+    have shasum || have sha256sum || release_error "need shasum or sha256sum to verify the download"
+    have curl || have wget || release_error "need curl or wget to download a release archive"
     plat=$(platform)
     tarball="testimony_${VERSION}_${plat}.tar.gz"
     base="https://github.com/$REPO/releases/download/$VERSION"
 
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/testimony-install.XXXXXX")
-    # Both traps sweep every mktemp dir the script can hold ($tmp here; $tmp2,
-    # $gnupg, $uvd in the dependency stage), plus $staged, the binary staged
-    # into INSTALL_DIR ahead of the atomic rename below (unset expansions
-    # vanish), so an interrupt mid-dependency or mid-install leaks nothing. A
-    # caught INT/TERM must also STOP the script: a trap that only cleans up
-    # returns control after the handler, so Ctrl+C at a dependency prompt read
-    # was swallowed into the safe-default answer and the run carried on.
-    trap 'rm -rf ${tmp:+"$tmp"} ${tmp2:+"$tmp2"} ${gnupg:+"$gnupg"} ${uvd:+"$uvd"} ${staged:+"$staged"}' EXIT
-    trap 'rm -rf ${tmp:+"$tmp"} ${tmp2:+"$tmp2"} ${gnupg:+"$gnupg"} ${uvd:+"$uvd"} ${staged:+"$staged"}; trap - EXIT; exit 130' INT TERM
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/testimony-install.XXXXXX") \
+        || release_error "cannot create a temporary directory. Check TMPDIR and available disk space."
+    # Only these two private directories belong to this invocation.
+    # Optional helpers use the download directory for scratch space.
+    stage_dir=""
+    trap 'rm -rf -- "$tmp" ${stage_dir:+"$stage_dir"}' EXIT
+    trap 'exit 130' INT TERM
 
     say "Downloading $tarball ..."
     # A bad --version (or a platform the release never published) surfaces from
     # curl/wget as a bare 404 in the middle of "Downloading". Name the actual
     # cause instead. Still fail-closed: die exits non-zero, nothing is retried.
-    fetch "$base/$tarball" "$tmp/$tarball" || die "could not download $tarball
-  Release \"$VERSION\" — or its $plat asset — was not found at
+    fetch "$base/$tarball" "$tmp/$tarball" || release_error "could not download $tarball
+  Check connectivity and that release \"$VERSION\" has a $plat asset at
     $base/$tarball
   Release tags are of the form vX.Y.Z (note the leading 'v').
   Releases: https://github.com/$REPO/releases"
@@ -148,11 +205,11 @@ install_binary() {
     # Integrity: verify the tarball against the release's published SHA256SUMS.
     # No hash is pinned in this script — it is fetched from the release itself.
     say "Downloading SHA256SUMS ..."
-    fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "could not download SHA256SUMS from $base"
+    fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || release_error "could not download SHA256SUMS from $base"
     want=$(awk -v f="$tarball" '$2 == f {print $1}' "$tmp/SHA256SUMS")
-    [ -n "$want" ] || die "no entry for $tarball in SHA256SUMS"
+    [ -n "$want" ] || release_error "no entry for $tarball in SHA256SUMS"
     got=$(sha256_of "$tmp/$tarball")
-    [ "$got" = "$want" ] || die "SHA-256 mismatch for $tarball
+    [ "$got" = "$want" ] || release_error "SHA-256 mismatch for $tarball
   expected: $want
   got:      $got
 Refusing to install."
@@ -195,7 +252,7 @@ Refusing to install."
             say "      (https://cli.github.com) and re-run to also verify build provenance."
         else
             sed 's/^/  gh: /' "$tmp/attest.log" >&2
-            die "attestation verification FAILED for $tarball
+            release_error "attestation verification FAILED for $tarball
   gh could not confirm this tarball was built by $REPO's release workflow.
 Refusing to install."
         fi
@@ -219,46 +276,101 @@ Refusing to install."
     # (hand-built and hand-stamped before the release workflow existed),
     # prints its own tag here; only a genuinely unstamped dev build reports
     # "testimony dev" and is refused.
-    mkdir -p "$INSTALL_DIR"
-    staged="$INSTALL_DIR/.testimony.staged.$$"
-    install -m 0755 "$tmp/testimony" "$staged"
-    installed_version="$("$staged" version)" || { rm -f "$staged"; die "the release binary failed to run from $INSTALL_DIR (a wrong-platform asset, or a noexec mount?): $tarball"; }
-    [ "$installed_version" = "testimony $VERSION" ] || { rm -f "$staged"; die "the release binary reports \"$installed_version\", expected \"testimony $VERSION\"; refusing to install it"; }
+    mkdir -p "$INSTALL_DIR" || die "cannot create $dir_label. Please choose another --dir"
+    stage_dir=$(mktemp -d "$INSTALL_DIR/.testimony.staged.XXXXXX") || {
+        stage_dir=""
+        die "cannot stage the executable in $dir_label. Please choose another --dir"
+    }
+    staged="$stage_dir/testimony"
+    install -m 0755 "$tmp/testimony" "$staged" || die "cannot write to $dir_label. Please choose another --dir"
+    installed_version="$("$staged" version)" || release_error "the release binary failed to run from $dir_label: $tarball
+  Check that this archive matches your platform and that the destination permits executables."
+    [ "$installed_version" = "testimony $VERSION" ] || release_error "the release binary reports \"$installed_version\", expected \"testimony $VERSION\"; refusing to install it"
     mv -f "$staged" "$INSTALL_DIR/testimony"
-    say "Installed: $INSTALL_DIR/testimony ($installed_version)"
+    say "Installed: $dir_label/testimony ($installed_version)"
+}
 
-    case ":$PATH:" in
-        *":$INSTALL_DIR:"*) : ;;
-        *) say ""
-           say "NOTE: $INSTALL_DIR is not on your PATH. Add it, e.g.:"
-           # The installer runs on both macOS and Linux (platform(), above), and
-           # neither implies a shell: a hardcoded ~/.zshrc + exec zsh, the
-           # installer's assumption since it was written, was wrong advice on
-           # any bash-default Linux box — it appended to a file bash never
-           # reads and then tried to exec a shell that may not even be
-           # installed. $SHELL is the operator's actual login shell on both
-           # platforms, so route on that.
-           case "${SHELL:-}" in
-               */zsh)  say "  echo 'export PATH=\"$INSTALL_DIR:\$PATH\"' >> ~/.zshrc && exec zsh" ;;
-               */bash) say "  echo 'export PATH=\"$INSTALL_DIR:\$PATH\"' >> ~/.bashrc && exec bash" ;;
-               *)      say "  export PATH=\"$INSTALL_DIR:\$PATH\"  (add this line to your shell's startup file)" ;;
-           esac ;;
+# Some shells expand relative PATH entries in command -v. Only recommend
+# a bare command if changing directories still finds the same executable.
+stable_on_path() {
+    current=$(command -v "$1" || true)
+    case "$current" in /*) ;; *) return 1 ;; esac
+    (cd "$tmp" && [ "$(command -v "$1" || true)" -ef "$current" ])
+}
+
+# Include helper directories in the same export, keeping Testimony first.
+path_tip() {
+    if stable_on_path testimony && [ "$current" -ef "$INSTALL_DIR/testimony" ]; then
+        testimony_cmd="testimony"
+        [ -n "$MEDIA_DIR$ASR_DIR" ] || return 0
+    elif [ -n "$current" ]; then
+        say "NOTE: 'testimony' currently resolves to $current."
+    else
+        say "NOTE: $dir_label is not on your PATH."
+    fi
+    case "$INSTALL_DIR$MEDIA_DIR$ASR_DIR" in
+        *:*) say "A directory containing ':' cannot be added to PATH. Choose another --dir or use the full path."
+             if [ "$NO_DEPS" = 0 ]; then say "  $testimony_cmd --help"; fi
+             return 0 ;;
     esac
+    quoted=$dir_arg
+    last_dir=$INSTALL_DIR
+    for extra_dir in "$MEDIA_DIR" "$ASR_DIR"; do
+        [ -n "$extra_dir" ] || continue
+        [ "$extra_dir" -ef "$last_dir" ] && continue
+        say "Include $extra_dir on PATH to use the local tools from any directory."
+        quoted="$quoted:'$(escape_quotes "$extra_dir")'"
+        last_dir=$extra_dir
+    done
+    case "${SHELL:-}" in
+        */zsh)  say "Run this line and add it to ~/.zshrc for future shells." ;;
+        */bash) say "Run this line and add it to ~/.bashrc for future shells." ;;
+        *)      say "In a POSIX shell, run this line and add it to your shell's startup file." ;;
+    esac
+    # Keep directory names literal and expand PATH when the line is used.
+    say "  ${dir_setup}export PATH=$quoted:\"\$PATH\""
 }
 
 # --- dependencies -----------------------------------------------------------
 # record's capture needs ffmpeg (so does transcribe -audio's conversion; a bare
 # transcribe needs none), and transcribe needs one ASR engine (WhisperX
-# preferred, whisper.cpp works too). demo/merge/report need nothing. Local
+# preferred, whisper.cpp works too). Clicks alone need neither. Local
 # options never require admin rights; brew needs a Homebrew install but not
 # sudo on default setups.
 
+media_installed() {
+    if stable_on_path "$1"; then return 0; fi
+    if installed_in "$INSTALL_DIR" "$1"; then
+        current="$INSTALL_DIR/$1"
+    elif installed_in "$local_bin" "$1"; then
+        MEDIA_DIR=$local_bin
+        current="$local_bin/$1"
+    else
+        return 1
+    fi
+}
+
 dep_ffmpeg() {
-    if have ffmpeg; then say "ffmpeg: already installed ($(command -v ffmpeg))"; return; fi
+    if media_installed ffmpeg; then
+        say "ffmpeg: already installed ($current)"
+        if ! media_installed ffprobe; then
+            say "Add ffprobe to PATH to read recording timestamps with 'testimony transcribe -audio'."
+        fi
+        return
+    fi
     say ""
-    say "ffmpeg is required by 'testimony record' (audio/screen capture) and by"
-    say "'testimony transcribe -audio' (converting an external recording)."
-    if have brew; then
+    say "On macOS, 'testimony record' uses ffmpeg for audio and screen capture."
+    say "'testimony transcribe -audio' uses ffmpeg to convert external recordings."
+    # The macOS static provider publishes Intel binaries only. Test
+    # compatibility with a system executable before offering a download.
+    if [ "$plat" = darwin_arm64 ] && ! arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+        say "The local ffmpeg build is Intel-only. This Mac needs a native Apple Silicon build."
+        if ! have brew; then
+            say "Skipped. Add native ffmpeg and ffprobe to PATH for recording and conversion."
+            return
+        fi
+        c=$(choose "Install ffmpeg via" "brew" "brew")
+    elif have brew; then
         c=$(choose "Install ffmpeg via" "brew" "local")
     else
         c=$(choose "Install ffmpeg (no Homebrew found)" "local" "local")
@@ -266,7 +378,10 @@ dep_ffmpeg() {
     case "$c" in
         brew) brew install ffmpeg || err "brew install ffmpeg failed; skipping ffmpeg (later: brew install ffmpeg)" ;;
         local) install_ffmpeg_local ;;
-        skip) say "Skipped. Later: brew install ffmpeg  (or re-run this installer)" ;;
+        skip)
+            if have brew; then say "Skipped. Later: brew install ffmpeg  (or re-run this installer)"
+            else say "Skipped. To install ffmpeg later, re-run this installer and choose local."
+            fi ;;
     esac
 }
 
@@ -296,7 +411,8 @@ install_evermeet_tool() {
         # names and accept a build signed by that key. We also assert the
         # good signature's VALIDSIG carries the pinned fingerprint, so a
         # signature made by any other key is rejected. Fail closed.
-        gnupg=$(mktemp -d "${TMPDIR:-/tmp}/testimony-gpg.XXXXXX")
+        gnupg=$(mktemp -d "$tmp/testimony-gpg.XXXXXX") \
+            || { err "cannot create temporary keyring, skipping $tool"; return 1; }
         status=$(GNUPGHOME="$gnupg" gpg --batch --no-auto-key-retrieve \
                      --keyserver hkps://keys.openpgp.org \
                      --recv-keys "$EVERMEET_FPR" >/dev/null 2>&1 \
@@ -320,11 +436,11 @@ install_evermeet_tool() {
 }
 
 install_ffmpeg_local() {
-    os=$(uname -s | tr '[:upper:]' '[:lower:]')
-    mkdir -p "$INSTALL_DIR"
-    tmp2=$(mktemp -d "${TMPDIR:-/tmp}/testimony-ffmpeg.XXXXXX")
-    case "$os" in
-        darwin)
+    tmp2=$(mktemp -d "$tmp/testimony-ffmpeg.XXXXXX") \
+        || { err "cannot create temporary directory, skipping ffmpeg"; return 0; }
+    # Reuse the platform and architecture selected for the Testimony archive.
+    case "$plat" in
+        darwin_*)
             # Every fetch/unpack in the helper is guarded with the
             # err-skip-return convention: ffmpeg is an OPTIONAL dependency, and
             # under `set -eu` an unguarded failure would abort the whole
@@ -341,12 +457,13 @@ install_ffmpeg_local() {
             # Best-effort: ffmpeg itself already succeeded above, so a failure
             # here only loses offset derivation, not the conversion this
             # function exists to provide.
-            install_evermeet_tool ffprobe \
-                || err "ffprobe unavailable; offset derivation for transcribe -audio will fall back to 0"
+            if ! media_installed ffprobe; then
+                install_evermeet_tool ffprobe \
+                    || err "ffprobe unavailable; offset derivation for transcribe -audio will fall back to 0"
+            fi
             ;;
-        linux)
-            arch=$(uname -m)
-            case "$arch" in x86_64) ja=amd64 ;; aarch64|arm64) ja=arm64 ;; *) err "no static ffmpeg for $arch"; rm -rf "$tmp2"; return ;; esac
+        linux_*)
+            ja=${plat#linux_}
             say "Fetching static ffmpeg build (johnvansickle.com) ..."
             fetch "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-${ja}-static.tar.xz" "$tmp2/ffmpeg.tar.xz" \
                 || { err "ffmpeg download failed; skipping ffmpeg"; rm -rf "$tmp2"; return; }
@@ -369,8 +486,10 @@ install_ffmpeg_local() {
             # ffmpeg itself already succeeded above, so a failure here only
             # loses offset derivation, not the conversion this function exists
             # to provide.
-            install -m 0755 "$tmp2"/ffmpeg-*-static/ffprobe "$INSTALL_DIR/ffprobe" \
-                || err "could not install ffprobe into $INSTALL_DIR; offset derivation for transcribe -audio will fall back to 0"
+            if ! media_installed ffprobe; then
+                install -m 0755 "$tmp2"/ffmpeg-*-static/ffprobe "$INSTALL_DIR/ffprobe" \
+                    || err "could not install ffprobe into $INSTALL_DIR; offset derivation for transcribe -audio will fall back to 0"
+            fi
             ;;
     esac
     rm -rf "$tmp2"
@@ -378,45 +497,71 @@ install_ffmpeg_local() {
 }
 
 dep_asr() {
-    if have whisperx; then say "ASR: whisperx already installed"; return; fi
-    if have whisper-cli; then say "ASR: whisper.cpp already installed"; return; fi
+    if stable_on_path whisperx || installed_in "$INSTALL_DIR" whisperx; then say "ASR: whisperx already installed"; return; fi
+    if stable_on_path whisper-cli || installed_in "$INSTALL_DIR" whisper-cli; then say "ASR: whisper.cpp already installed"; return; fi
+    if installed_in "$local_bin" whisperx; then
+        ASR_DIR=$local_bin
+        say "ASR: whisperx already installed"
+        return
+    elif installed_in "$local_bin" whisper-cli; then
+        ASR_DIR=$local_bin
+        say "ASR: whisper.cpp already installed"
+        return
+    fi
     say ""
     say "'testimony transcribe' needs one local ASR engine:"
     say "  whisperx    — word-level timestamps (preferred; Python, installs user-local via uv)"
-    say "  whisper.cpp — segment-level (Homebrew; also needs a ggml model file)"
     if have brew; then
+        say "  whisper.cpp — segment-level (Homebrew; also needs a ggml model file)"
         c=$(choose "Install" "whisperx" "whisper.cpp")
     else
         c=$(choose "Install (no Homebrew found)" "whisperx" "whisperx")
     fi
     case "$c" in
         whisperx)
-            if ! have uv; then
+            # Leave PATH unchanged so the final instructions reflect the
+            # caller's shell, including when uv installs itself during this run.
+            uv_cmd=uv
+            if ! have uv && installed_in "$local_bin" uv; then uv_cmd="$local_bin/uv"; fi
+            if ! have "$uv_cmd"; then
                 if ask "whisperx installs via uv (user-local, no admin). Install uv first (astral.sh installer)?"; then
                     # Download+execute inside a private mktemp -d, not a fixed
                     # /tmp/uv-install.sh: a predictable, world-writable path lets
                     # a local attacker on a shared host pre-plant a symlink or win
                     # the write→exec race and run their own code as the user.
-                    uvd=$(mktemp -d "${TMPDIR:-/tmp}/testimony-uv.XXXXXX")
+                    uvd=$(mktemp -d "$tmp/testimony-uv.XXXXXX") \
+                        || { err "cannot create temporary directory, skipping whisperx"; return 0; }
                     fetch "https://astral.sh/uv/install.sh" "$uvd/uv-install.sh" \
                         || { err "could not download the uv installer; skipping whisperx (later: uv tool install whisperx)"; rm -rf "$uvd"; return; }
                     sh "$uvd/uv-install.sh" \
                         || { err "uv installation failed; skipping whisperx (later: uv tool install whisperx)"; rm -rf "$uvd"; return; }
                     rm -rf "$uvd"
-                    # uv lands in ~/.local/bin; make it visible to this run.
-                    PATH="$HOME/.local/bin:$PATH"; export PATH
+                    if installed_in "$local_bin" uv; then uv_cmd="$local_bin/uv"; fi
                 else
                     say "Skipped. Later: uv tool install whisperx   (or: pipx install whisperx)"
                     return
                 fi
             fi
-            uv tool install whisperx \
-                || { err "whisperx installation failed; later: uv tool install whisperx (or: pipx install whisperx)"; return; }
-            say "whisperx installed (user-local). First run downloads its models."
+            uv_bin=$("$uv_cmd" tool dir --bin 2>/dev/null) || uv_bin=""
+            case "$uv_bin" in
+                "") uv_bin=$local_bin ;;
+                /*) ;;
+                *)  uv_bin="$PWD/$uv_bin" ;;
+            esac
+            if installed_in "$uv_bin" whisperx; then
+                say "ASR: whisperx already installed"
+            else
+                "$uv_cmd" tool install whisperx \
+                    || { err "whisperx installation failed; later: uv tool install whisperx (or: pipx install whisperx)"; return; }
+                say "whisperx installed (user-local). First run downloads its models."
+            fi
+            if ! stable_on_path whisperx && installed_in "$uv_bin" whisperx && ! [ "$uv_bin" -ef "$INSTALL_DIR" ]; then
+                ASR_DIR=$uv_bin
+            fi
             ;;
         whisper.cpp)
-            brew install whisper-cpp \
-                || { err "brew install whisper-cpp failed; later: brew install whisper-cpp"; return; }
+            brew install whisper.cpp \
+                || { err "brew install whisper.cpp failed; later: brew install whisper.cpp"; return; }
             say ""
             say "whisper.cpp needs a ggml model. Download once (~1.5 GB), user-local,"
             say "into a directory '-model NAME' searches:"
@@ -425,7 +570,9 @@ dep_asr() {
             say "Then: testimony transcribe -engine whispercpp ...   (-model large-v3-turbo is the default)"
             ;;
         skip)
-            say "Skipped. Later: uv tool install whisperx   or   brew install whisper-cpp" ;;
+            if have brew; then say "Skipped. Later: uv tool install whisperx   or   brew install whisper.cpp"
+            else say "Skipped. To install a speech engine later, re-run this installer and choose whisperx."
+            fi ;;
     esac
 }
 
@@ -434,52 +581,106 @@ dep_asr() {
 # like /bin/sh whose bytes sed would happily print), not this script.
 usage() {
     cat <<'EOF'
-testimony installer — https://github.com/REPPL/Testimony
+testimony installer — https://github.com/intentdriven/Testimony
 
 Usage (one line):
-  curl -fsSL https://raw.githubusercontent.com/REPPL/Testimony/main/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/intentdriven/Testimony/main/install.sh | sh
 
 Passing flags through a pipe:
-  curl -fsSL .../install.sh | sh -s -- --yes --dir "$HOME/bin"
+  curl -fsSL https://raw.githubusercontent.com/intentdriven/Testimony/main/install.sh | sh -s -- --yes --dir "$HOME/bin"
 
 Flags:
   -d, --dir DIR     install directory (default: ~/.local/bin, or $TESTIMONY_INSTALL_DIR
                     when set — no admin rights needed)
   -y, --yes         non-interactive: accept each dependency's default install
-                    choice (ffmpeg: brew if present, otherwise the local,
-                    admin-free option; ASR: whisperx via uv, always)
+                    choice (ffmpeg via brew if present or a compatible
+                    local build where available, whisperx via uv)
       --no-deps     install the binary only; print dependency guidance and exit
       --version V   install release V instead of the default
   -h, --help        this text
 EOF
 }
 
+# Compact help indents command rows by two spaces. Older releases include
+# the executable name and may wrap a description onto a line starting "open".
+lists_command() {
+    printf '%s\n' "$command_list" | grep -Eq "^  (testimony )?$1([[:space:]]|$)"
+}
+
 main() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            -d|--dir)  [ $# -ge 2 ] && [ -n "$2" ] || die "--dir needs a value (try --help)"; INSTALL_DIR="$2"; shift 2 ;;
+            -d|--dir)
+                case "${2:-}" in ""|-*) die "--dir needs a value (try --help)" ;; esac
+                INSTALL_DIR="$2"; shift 2 ;;
             -y|--yes)  ASSUME_YES=1; shift ;;
             --no-deps) NO_DEPS=1; shift ;;
-            --version) [ $# -ge 2 ] && [ -n "$2" ] || die "--version needs a value (try --help)"; VERSION="$2"; shift 2 ;;
+            --version)
+                case "${2:-}" in ""|-*) die "--version needs a value (try --help)" ;; esac
+                VERSION="$2"; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             *) die "unknown flag: $1 (try --help)" ;;
         esac
     done
 
-    say "testimony installer — release $VERSION, install dir $INSTALL_DIR"
+    if [ -z "$INSTALL_DIR" ]; then
+        [ -n "${HOME:-}" ] || die "HOME is unavailable; pass --dir DIR to choose an install directory"
+        INSTALL_DIR="$HOME/.local/bin"
+    fi
+    # A relative PATH entry stops working as soon as the user changes directory.
+    case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
+
+    format_install_dir
+    say "testimony installer — release $VERSION, install dir $dir_label"
     install_binary
 
-    if [ "$NO_DEPS" = 1 ]; then
+    if [ "$NO_DEPS" = 0 ]; then
+        dep_ffmpeg
+        dep_asr
+    fi
+    path_tip
+    say ""
+    root_flag=""
+    case "${HOME:-}" in
+        /*) : ;;
+        *) root_flag=" -out ./sessions" ;;
+    esac
+    # Ask the installed release which commands it supports, without
+    # opening a browser, creating a session or requiring speech tools.
+    command_list=$("$INSTALL_DIR/testimony" --help 2>/dev/null) || command_list=""
+    browser=""
+    if lists_command open; then browser=open
+    elif lists_command ui; then browser=ui
+    fi
+    if [ -n "$browser" ]; then
+        say "Open your local session library in a browser"
+        say "  $testimony_cmd $browser$root_flag"
         say ""
-        say "Dependencies skipped (--no-deps). 'testimony record' needs ffmpeg; 'testimony transcribe' needs whisperx or whisper.cpp (and ffmpeg with -audio)."
+    fi
+    if lists_command sample; then
+        say "Try the offline sample without a microphone or speech tools"
+        say "  $testimony_cmd sample$root_flag"
+        say ""
+    fi
+
+    if [ "$NO_DEPS" = 1 ]; then
+        say "Dependencies skipped (--no-deps). On macOS, 'testimony record' needs ffmpeg."
+        say "'testimony transcribe' needs whisperx or whisper.cpp (and ffmpeg with -audio)."
+        say "To see the available commands, run"
+        say "  $testimony_cmd --help"
         exit 0
     fi
 
-    dep_ffmpeg
-    dep_asr
-
-    say ""
-    say "Done. Try:  testimony demo    (capture a session; speak while you click)"
+    clicks=""
+    if lists_command "record clicks"; then clicks="record clicks"
+    elif lists_command demo; then clicks=demo
+    fi
+    if [ -n "$clicks" ]; then
+        say "For clicks only, run"
+        say "  $testimony_cmd $clicks$root_flag"
+    fi
+    say "On macOS with ffmpeg on PATH, capture voice and clicks together with"
+    say "  $testimony_cmd record -demo$root_flag"
 }
 
 main "$@"

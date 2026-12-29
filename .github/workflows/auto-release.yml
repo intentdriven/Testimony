@@ -104,6 +104,11 @@ jobs:
               echo "release_ref=$commit" >> "$GITHUB_OUTPUT"
             fi
           else
+            # A wrong pin cannot be corrected in an immutable tag.
+            if [ "$(sed -n 's/^VERSION="\(.*\)"$/\1/p' install.sh)" != "$tag" ]; then
+              echo "Set VERSION in install.sh to $tag before tagging." >&2
+              exit 1
+            fi
             echo "$tag has no git tag; will tag and release at github.sha."
             echo "need_tag=true" >> "$GITHUB_OUTPUT"
             echo "need_release=true" >> "$GITHUB_OUTPUT"
@@ -152,7 +157,7 @@ jobs:
   # and ship exactly that commit — the same anti-tag-move property the tag-push
   # entry point has.
   # A called workflow is capped by the caller's grants, so this job hands down
-  # every scope release.yml's jobs need (contents: write).
+  # the scopes needed to publish and attest the release.
   release:
     needs: [detect, tag]
     # Run when a release is needed AND the tag is in place — either the tag job
@@ -168,6 +173,8 @@ jobs:
       && (needs.tag.result == 'success' || needs.tag.result == 'skipped')
     permissions:
       contents: write        # release.yml: create the Release + verify the tag
+      id-token: write        # sign the release provenance
+      attestations: write    # publish the provenance
     uses: ./.github/workflows/release.yml
     with:
       tag: v${{ needs.detect.outputs.version }}
@@ -175,13 +182,3 @@ jobs:
       # commit just tagged). The resolved tagged-commit SHA on the re-release
       # path, so the Release is built from the tag, not a newer main HEAD.
       ref: ${{ needs.detect.outputs.release_ref }}
-    # release.yml needs only GITHUB_TOKEN, which a called workflow receives
-    # without an explicit secrets line; `inherit` is the abcd scaffold's shape,
-    # kept so a re-scaffold is a no-op. A called workflow's `secrets` context is
-    # otherwise ONLY what its caller passes, so if release.yml ever gains a job
-    # that needs an environment-scoped credential, this line is what conveys it.
-    #
-    # The blast radius is what inherit conveys, which is the caller's own set —
-    # and this repository holds no repository-scoped and no organisation secret
-    # of its own.
-    secrets: inherit # zizmor: ignore[secrets-inherit]

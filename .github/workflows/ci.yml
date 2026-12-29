@@ -257,6 +257,9 @@ jobs:
           { sh install.sh --version "" || true; } 2>&1 | grep -q "needs a value"
           { sh install.sh --bogus || true; } 2>&1 | grep -q "unknown flag"
 
+      - name: Offline installer smoke and refusal cases
+        run: sh .github/tests/installer.sh
+
   # Secrets never land in history: full-history scan on every push/PR. Run as a
   # pinned, checksum-verified CLI (no PR-comment / SARIF GitHub-API integration
   # and no marketplace-action licence caveat), so it is self-contained. A

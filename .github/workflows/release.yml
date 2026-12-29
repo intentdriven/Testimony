@@ -50,9 +50,8 @@ concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
-# Floor for the workflow: read-only. The release job elevates itself to
-# contents: write only to create the Release and upload its assets; verify stays
-# read-only. No job pushes to any branch.
+# Only the release job can publish assets and sign their provenance.
+# No job pushes to any branch.
 permissions:
   contents: read
 
@@ -81,6 +80,23 @@ jobs:
           # Full history so any gate that inspects committed history stays accurate.
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Assert install.sh pins the release tag
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          pinned="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' install.sh)"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$pinned" != "$TAG" ]]; then
+            echo "Expected a vX.Y.Z tag matching install.sh ($pinned), got $TAG." >&2
+            exit 1
+          fi
+
+      - name: Verify the installer offline
+        run: |
+          set -euo pipefail
+          sh -n install.sh
+          bash -n install.sh
+          sh .github/tests/installer.sh
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -127,7 +143,9 @@ jobs:
     timeout-minutes: 20
     runs-on: ubuntu-latest
     permissions:
-      contents: write       # create the Release (no branch push, no attestation)
+      contents: write       # create the Release and upload its assets
+      id-token: write       # sign the release provenance
+      attestations: write   # publish the provenance
     steps:
       - name: Check out the pushed commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,16 +181,62 @@ jobs:
           go-version: '1.22'
           cache: false
 
-      - name: Build
-        run: go build ./...
+      - name: Build the four versioned archives and their checksums
+        run: |
+          set -euo pipefail
+          mkdir dist
+          cp LICENSE dist/
+          module="$(go list -m)"
+          for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
+              go build -trimpath -ldflags "-s -w -X $module/internal/cli.Version=$TAG" \
+                -o dist/testimony ./cmd/testimony
+            tar -czf "dist/testimony_${TAG}_${goos}_${goarch}.tar.gz" -C dist testimony LICENSE
+          done
+          cd dist
+          sha256sum testimony_*.tar.gz > SHA256SUMS
 
-      - name: Create the GitHub Release and generate notes
-        # --verify-tag: refuse to publish unless the tag already exists remotely —
-        # existence only; it does not check what the tag points at (see the contract
-        # note at the top of this file). --generate-notes lists the merged PRs
-        # since the previous tag; CHANGELOG.md remains the durable, hand-curated
-        # record. GITHUB_TOKEN-only: no personal access token, no elevated secret.
-        run: gh release create "${TAG}" --verify-tag --title "${TAG}" --generate-notes
+      - name: Exercise the installer and version stamp before publishing
+        run: sh .github/tests/installer.sh dist
+
+      - name: Attest the archives and checksum manifest
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-path: |
+            dist/testimony_*.tar.gz
+            dist/SHA256SUMS
+
+      - name: Create the GitHub Release with the verified assets
+        run: gh release create "$TAG" dist/testimony_*.tar.gz dist/SHA256SUMS --verify-tag --title "$TAG" --generate-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the published archives against the original manifest
+        run: |
+          set -euo pipefail
+          dl="$(mktemp -d)"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dl"
+          cmp dist/SHA256SUMS "$dl/SHA256SUMS"
+          (cd "$dl" && sha256sum -c SHA256SUMS)
+          sh .github/tests/installer.sh "$dl"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # The public installer uses anonymous asset URLs. A private repository
+      # exercises the same installer against authenticated downloads above.
+      - name: Verify public provenance and the one-line install path
+        if: ${{ !github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          gh attestation verify dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          dest="$(mktemp -d)"
+          sh install.sh --no-deps --dir "$dest" | tee "$RUNNER_TEMP/install.log"
+          grep -q 'Provenance verified' "$RUNNER_TEMP/install.log"
+          test "$("$dest/testimony" version)" = "testimony $TAG"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
