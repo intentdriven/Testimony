@@ -1,7 +1,9 @@
 <div align="center">
   <img src=".github/assets/testimony.png" width="116" height="116" alt="Testimony waveform with three red sliders">
   <h1>Testimony</h1>
+  <!-- web:tagline -->
   <p><strong>Listen to what your users said. See what they clicked.</strong></p>
+  <!-- /web:tagline -->
   <p>
   <a href="https://github.com/intentdriven/Testimony/releases/latest"><img src="https://img.shields.io/github/v/release/intentdriven/Testimony" alt="Latest release"></a>
   <a href="https://github.com/intentdriven/Testimony/actions/workflows/ci.yml"><img src="https://github.com/intentdriven/Testimony/actions/workflows/ci.yml/badge.svg" alt="Build"></a>
@@ -17,10 +19,14 @@
   <p><a href="#example">Watch the demo</a> · <a href="#install">Install</a> · <a href="#tutorial">First session</a> · <a href="docs/how-to/use-the-local-interface.md">Browser guide</a> · <a href="docs/reference/cli.md">Commands</a> · <a href="docs/explanation/privacy.md">Privacy</a></p>
 </div>
 
+<!-- web:intro -->
+
 Testimony is a private workspace for reviewing usability sessions. It stores
 audio, screen recordings, and transcripts on your computer and transcribes
 speech locally. Select a sentence to see the clicks and terminal output
 around it, replay the recording, or share a report with your team.
+
+<!-- /web:intro -->
 
 ## Example
 
@@ -30,9 +36,13 @@ around it, replay the recording, or share a report with your team.
 
 Open **Terminal**, paste this command, and press **Enter** (or **Return** on a Mac).
 
+<!-- web:install -->
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/intentdriven/Testimony/main/install.sh | sh
 ```
+
+<!-- /web:install -->
 
 If the installer shows a line starting with `export PATH=`, copy the whole
 line into Terminal and press **Enter**. You can skip the optional tools
@@ -47,9 +57,13 @@ You don’t need a microphone.
 
 In Terminal, type the following command and press **Enter**.
 
+<!-- web:open -->
+
 ```sh
 testimony open
 ```
+
+<!-- /web:open -->
 
 **Testimony opens in your web browser.** Leave the Terminal window open
 while you work. The browser connects to Testimony on your computer.
