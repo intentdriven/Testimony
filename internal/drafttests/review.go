@@ -1,7 +1,6 @@
 package drafttests
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -27,6 +26,7 @@ type ReviewOptions struct {
 	In       io.Reader // interactive input
 	Out      io.Writer // status and prompts
 	IsTTY    bool      // whether In is an interactive terminal
+	Guided   bool      // explain choices and preview decisions in the interactive walk
 	Today    string    // ISO date stamped onto decisions (YYYY-MM-DD)
 }
 
@@ -46,7 +46,7 @@ func Review(opts ReviewOptions) error {
 		}
 		return fmt.Errorf("session directory: %w", err)
 	}
-	drafts, decisions, err := loadDrafts(opts.Dir)
+	drafts, decisions, err := loadDrafts(opts.Dir, session.Manifest{})
 	if err != nil {
 		return err
 	}
@@ -56,9 +56,9 @@ func Review(opts ReviewOptions) error {
 	}
 
 	if !opts.IsTTY {
-		fmt.Fprintln(opts.Out, "review: stdin is not a terminal; skipping the interactive walk "+
+		_, err := fmt.Fprintln(opts.Out, "review: stdin is not a terminal; skipping the interactive walk "+
 			"(use -test T-NNN -decision accepted|edited|rejected for a single decision).")
-		return nil
+		return err
 	}
 	return walk(opts, drafts, decisions)
 }
@@ -68,23 +68,12 @@ func Review(opts ReviewOptions) error {
 // draft carries the steps, the expectation, and the quote — so an unreadable or
 // absent findings.jsonl degrades to placeholders rather than blocking a human
 // decision that is already overdue.
-func findingsFor(dir string) []analyze.Finding {
+func findingsFor(dir string) map[string]*analyze.Finding {
 	_, findings, _, err := analyze.Load(dir)
 	if err != nil {
 		return nil
 	}
-	return findings
-}
-
-func findingByID(findings []analyze.Finding, id string) *analyze.Finding {
-	want := session.SafeText(id)
-	for i := range findings {
-		if session.SafeText(findings[i].ID) == want {
-			f := findings[i]
-			return &f
-		}
-	}
-	return nil
+	return analyze.FindingsByID(findings)
 }
 
 // singleDecision records one decision non-interactively.
@@ -131,18 +120,15 @@ func singleDecision(opts ReviewOptions, drafts []Draft) error {
 	if err := AppendDecision(opts.Dir, rec, target); err != nil {
 		return err
 	}
-	fmt.Fprintln(opts.Out, describe(rec))
-	return nil
+	return session.ConfirmReview(opts.Out, describe(rec))
 }
 
 // ParseEdit decodes a replacement-fields object — the `-edit FILE` payload — with
 // unknown fields disallowed, so an edit naming `finding`, `session`, `severity`,
 // `rationale_quote`, or `id` is a hard error rather than a silently dropped key.
-// That is the mechanism by which no human edit can ever re-point a draft at a
-// different finding or session: the only way to change the link is to reject the
-// draft and ingest a new one. Each present member is held to the draft's own rule
-// for that field, and an edit naming no member at all is refused — an "edited"
-// decision that changes nothing is not representable.
+// An edit cannot link a draft to a different finding or session. Any decision
+// blocks further ingest into that file. Each field follows the draft's own
+// rules, and an edit with no fields is refused.
 func ParseEdit(r io.Reader) (*Edit, error) {
 	data, err := io.ReadAll(io.LimitReader(r, session.MaxAnswerBytes+1))
 	if err != nil {
@@ -151,16 +137,66 @@ func ParseEdit(r io.Reader) (*Edit, error) {
 	if len(data) > session.MaxAnswerBytes {
 		return nil, fmt.Errorf("edit exceeds %d bytes: refusing to read", session.MaxAnswerBytes)
 	}
-	var e Edit
 	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&e); err != nil {
+	start, err := dec.Token()
+	if err != nil {
 		return nil, fmt.Errorf("parse edit: %w", err)
+	}
+	if start != json.Delim('{') {
+		return nil, fmt.Errorf("parse edit: expected a JSON object")
+	}
+	var e Edit
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("parse edit: %w", err)
+		}
+		// Match encoding/json's case-insensitive field lookup.
+		name, ok := key.(string)
+		if !ok {
+			return nil, fmt.Errorf("parse edit: expected a field name")
+		}
+		switch strings.ToLower(name) {
+		case "title":
+			err = readEditField(dec, &e.Title)
+		case "steps":
+			err = readEditField(dec, &e.Steps)
+		case "expected":
+			err = readEditField(dec, &e.Expected)
+		case "observed":
+			err = readEditField(dec, &e.Observed)
+		default:
+			return nil, fmt.Errorf("parse edit: unknown field %q", name)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("parse edit: %s: %w", name, err)
+		}
+	}
+	if _, err := dec.Token(); err != nil { // closing brace
+		return nil, fmt.Errorf("parse edit: %w", err)
+	}
+	if len(bytes.Trim(data[dec.InputOffset():], " \t\r\n")) != 0 {
+		return nil, fmt.Errorf("parse edit: expected a single JSON object, found trailing data")
 	}
 	if err := checkEdit(&e); err != nil {
 		return nil, err
 	}
 	return &e, nil
+}
+
+// Decoding directly into Edit would silently discard both explicit nulls
+// and earlier values of repeated fields. Every supplied field must survive.
+func readEditField[T any](dec *json.Decoder, field **T) error {
+	if *field != nil {
+		return errors.New("duplicate field")
+	}
+	if err := dec.Decode(field); err != nil {
+		return err
+	}
+	if *field == nil {
+		return errors.New("cannot be null")
+	}
+	return nil
 }
 
 // checkEdit holds each present member of an edit to the draft rule for that
@@ -221,68 +257,78 @@ func walk(opts ReviewOptions, drafts []Draft, decisions []Decision) error {
 		}
 	}
 	sort.Slice(queue, func(i, j int) bool { return queue[i].ID < queue[j].ID })
+	prompt := session.NewPrompt(opts.In, opts.Out)
+	prompt.Guided = opts.Guided
+	opts.Out = prompt
 	if len(queue) == 0 {
 		fmt.Fprintln(opts.Out, "No proposed test drafts to review.")
-		return nil
+		return prompt.Err()
 	}
 	findings := findingsFor(opts.Dir)
 
-	r := bufio.NewReader(opts.In)
 	for i, d := range queue {
 		fmt.Fprintf(opts.Out, "\n(%d/%d) ", i+1, len(queue))
-		printDraft(opts.Out, d, findingByID(findings, d.Finding))
+		finding := findings[session.SafeText(d.Finding)]
+		printDraft(opts.Out, d, finding)
 		for {
-			fmt.Fprint(opts.Out, "[a]ccept [e]dit [r]eject [s]kip [q]uit: ")
-			choice, err := readLine(r)
-			if err != nil {
-				fmt.Fprintln(opts.Out, "\n(end of input) stopping.")
-				return nil
+			choice, ok := prompt.Choice("[a]ccept [e]dit [r]eject [s]kip [q]uit: ", "Is this a useful regression test?",
+				session.Action{Label: "Accept", Meaning: "Keep this draft"},
+				session.Action{Label: "Edit", Meaning: "Revise the draft"},
+				session.Action{Label: "Reject", Meaning: "Set aside"})
+			if !ok {
+				return prompt.Err()
 			}
-			done, quit, verr := applyChoice(opts, d, choice, r)
+			done, quit, verr := applyChoice(opts, d, finding, choice, prompt)
 			if verr != nil {
 				// Only an invalid choice or an invalid edit is worth re-prompting
 				// for; a persistence failure is not something the operator can
 				// retype their way out of, and swallowing it here would end the run
 				// successfully with the decision lost.
-				if errors.Is(verr, errPersist) {
+				if errors.Is(verr, errPersist) || prompt.Err() != nil {
 					return verr
 				}
 				fmt.Fprintf(opts.Out, "  %v\n", verr)
 				continue
 			}
 			if quit {
-				return nil
+				return prompt.Err()
 			}
 			if done {
 				break
 			}
 		}
 	}
-	return nil
+	return prompt.Err()
 }
 
 // applyChoice handles one keystroke. done means advance to the next draft; quit
 // means stop the walk.
-func applyChoice(opts ReviewOptions, d Draft, choice string, r *bufio.Reader) (done, quit bool, err error) {
+func applyChoice(opts ReviewOptions, d Draft, finding *analyze.Finding, choice string, prompt *session.Prompt) (done, quit bool, err error) {
+	rec := Decision{Kind: "decision", Test: d.ID, At: opts.Today}
 	trimmed := strings.TrimSpace(choice)
 	switch strings.ToLower(trimmed) {
 	case "a":
-		return true, false, record(opts, d, Decision{Kind: "decision", Test: d.ID, Decision: "accepted", At: opts.Today})
+		rec.Decision = "accepted"
 	case "r":
-		return true, false, record(opts, d, Decision{Kind: "decision", Test: d.ID, Decision: "rejected", At: opts.Today})
+		rec.Decision = "rejected"
 	case "e":
-		edit, eerr := promptEdit(opts.Out, r, d)
-		if eerr != nil {
-			return false, false, eerr
+		edit, err := promptEdit(prompt, d)
+		if err != nil {
+			return false, false, err
 		}
-		// An "edited" decision with an empty edit is not representable, so a pass
-		// through the prompts that changed nothing is recorded as the acceptance it
-		// actually was, rather than as a change that never happened.
+		if edit == nil {
+			return false, true, nil
+		}
+		// Accepting unchanged fields is the only representable empty edit.
 		if edit.empty() {
-			fmt.Fprintln(opts.Out, "  no changes; recorded as accepted.")
-			return true, false, record(opts, d, Decision{Kind: "decision", Test: d.ID, Decision: "accepted", At: opts.Today})
+			rec.Decision = "accepted"
+		} else {
+			rec.Decision, rec.Edit = "edited", edit
+			if prompt.Guided {
+				fmt.Fprint(opts.Out, "\n  Preview  ")
+				printDraft(opts.Out, edit.Apply(d), finding)
+			}
 		}
-		return true, false, record(opts, d, Decision{Kind: "decision", Test: d.ID, Decision: "edited", At: opts.Today, Edit: edit})
 	case "s", "":
 		fmt.Fprintln(opts.Out, "  skipped.")
 		return true, false, nil
@@ -291,19 +337,33 @@ func applyChoice(opts ReviewOptions, d Draft, choice string, r *bufio.Reader) (d
 	default:
 		return false, false, fmt.Errorf("unrecognised choice %q", trimmed)
 	}
+	if save, quit := prompt.Confirm(d.ID, rec.Decision); !save {
+		if !quit && rec.Edit != nil {
+			fmt.Fprint(opts.Out, "\n  Original  ")
+			printDraft(opts.Out, d, finding)
+		}
+		return false, quit, nil
+	}
+	if err := record(opts, d, rec); err != nil {
+		return true, false, err
+	}
+	if strings.EqualFold(trimmed, "e") && rec.Edit == nil {
+		fmt.Fprintln(opts.Out, "  no changes; recorded as accepted.")
+	}
+	return true, false, nil
 }
 
 // promptEdit asks for each editable field in turn, showing the current value; a
 // blank answer keeps it. steps are read a line at a time until a blank line, and
 // a blank first line keeps the current steps. The returned edit names only the
-// fields the operator actually replaced.
-func promptEdit(w io.Writer, r *bufio.Reader, d Draft) (*Edit, error) {
+// fields the operator actually replaced. A nil edit stops the walk.
+func promptEdit(w *session.Prompt, d Draft) (*Edit, error) {
 	e := &Edit{}
 
 	fmt.Fprintf(w, "  title [%s]: ", orPlaceholder(d.Title, "no title"))
-	title, err := readLine(r)
-	if err != nil {
-		return nil, fmt.Errorf("no input given")
+	title, ok := w.Line()
+	if !ok {
+		return nil, nil
 	}
 	if t := strings.TrimSpace(title); t != "" {
 		e.Title = &t
@@ -318,9 +378,9 @@ func promptEdit(w io.Writer, r *bufio.Reader, d Draft) (*Edit, error) {
 	typed := 0
 	for {
 		fmt.Fprint(w, "    ")
-		line, lerr := readLine(r)
-		if lerr != nil {
-			return nil, fmt.Errorf("no input given")
+		line, ok := w.Line()
+		if !ok {
+			return nil, nil
 		}
 		s := strings.TrimSpace(line)
 		if s == "" {
@@ -345,18 +405,18 @@ func promptEdit(w io.Writer, r *bufio.Reader, d Draft) (*Edit, error) {
 	}
 
 	fmt.Fprintf(w, "  expected [%s]: ", orPlaceholder(d.Expected, "no expected behaviour"))
-	expected, err := readLine(r)
-	if err != nil {
-		return nil, fmt.Errorf("no input given")
+	expected, ok := w.Line()
+	if !ok {
+		return nil, nil
 	}
 	if t := strings.TrimSpace(expected); t != "" {
 		e.Expected = &t
 	}
 
 	fmt.Fprintf(w, "  observed [%s]: ", orPlaceholder(d.Observed, "no observed behaviour"))
-	observed, err := readLine(r)
-	if err != nil {
-		return nil, fmt.Errorf("no input given")
+	observed, ok := w.Line()
+	if !ok {
+		return nil, nil
 	}
 	if t := strings.TrimSpace(observed); t != "" {
 		e.Observed = &t
@@ -368,17 +428,21 @@ func promptEdit(w io.Writer, r *bufio.Reader, d Draft) (*Edit, error) {
 	if err := checkEdit(e); err != nil {
 		return nil, err
 	}
+	// Pasting the current text or steps back into the prompts is the same
+	// acceptance as leaving every prompt blank.
+	if SameIdentity(e.Apply(d), d) {
+		return &Edit{}, nil
+	}
 	return e, nil
 }
 
 func record(opts ReviewOptions, judged Draft, rec Decision) error {
-	if err := AppendDecision(opts.Dir, rec, &judged); err != nil {
+	if err := appendDecision(opts.Dir, rec, &judged, rec.Test); err != nil {
 		// Wrapped so walk can distinguish a lost decision from a mistyped
 		// keystroke; see errPersist.
 		return fmt.Errorf("%w: %v", errPersist, err)
 	}
-	fmt.Fprintf(opts.Out, "  %s\n", describe(rec))
-	return nil
+	return session.ConfirmReview(opts.Out, "  "+describe(rec))
 }
 
 // AppendDecision appends one decision record to tests.jsonl without touching any
@@ -399,6 +463,10 @@ func record(opts ReviewOptions, judged Draft, rec Decision) error {
 // T-001 — so without the re-check a decision would silently attach to a different
 // draft.
 func AppendDecision(dir string, d Decision, expect *Draft) error {
+	return appendDecision(dir, d, expect, "")
+}
+
+func appendDecision(dir string, d Decision, expect *Draft, pending string) error {
 	b, err := json.Marshal(d)
 	if err != nil {
 		return err
@@ -414,7 +482,7 @@ func AppendDecision(dir string, d Decision, expect *Draft) error {
 	}
 	if expect != nil {
 		judged := *expect
-		a.Verify = func(current io.Reader) error { return verifyTarget(current, d, judged) }
+		a.Verify = func(current io.Reader) error { return verifyTarget(current, d, judged, pending) }
 	}
 	return session.AppendRecord(a)
 }
@@ -423,18 +491,18 @@ func AppendDecision(dir string, d Decision, expect *Draft) error {
 // (session.AppendRecord hands it a reader over the file's contents, taken under
 // the append lock) and confirms the decision d still applies to the draft expect
 // — the one the operator was shown.
-func verifyTarget(current io.Reader, d Decision, expect Draft) error {
-	drafts, _, err := ParseRecords(current, session.TestsFile)
+func verifyTarget(current io.Reader, d Decision, expect Draft, pending string) error {
+	drafts, _, err := parseRecords(current, session.TestsFile, session.SafeText(d.Test), pending)
 	if err != nil {
 		return err
 	}
 	cur := draftByID(drafts, d.Test)
 	if cur == nil {
-		return fmt.Errorf("test draft %s is no longer in %s; it changed since review started — re-run `testimony review -kind tests`",
+		return fmt.Errorf("test draft %s is no longer in %s; it changed since review started — re-run `testimony review tests`",
 			session.SafeText(d.Test), session.TestsFile)
 	}
 	if !SameIdentity(*cur, expect) {
-		return fmt.Errorf("test draft %s changed since review started (a re-ingest rewrote %s); re-run `testimony review -kind tests` before recording a decision",
+		return fmt.Errorf("test draft %s changed since review started (a re-ingest rewrote %s); re-run `testimony review tests` before recording a decision",
 			session.SafeText(d.Test), session.TestsFile)
 	}
 	return nil
@@ -451,7 +519,7 @@ func verifyTarget(current io.Reader, d Decision, expect Draft) error {
 func printDraft(w io.Writer, d Draft, f *analyze.Finding) {
 	typ, at := "—", "--:--"
 	if f != nil {
-		typ, at = orPlaceholder(f.Type, "—"), clock(f.T)
+		typ, at = orPlaceholder(f.Type, "—"), session.Clock(f.T)
 	}
 	fmt.Fprintf(w, "%s — from %s (%s, severity %d), [%s]\n",
 		session.SafeText(d.ID), session.SafeText(d.Finding), typ, d.Severity, at)
@@ -486,12 +554,4 @@ func orPlaceholder(s, placeholder string) string {
 		return placeholder
 	}
 	return t
-}
-
-func readLine(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
-	if err != nil && line == "" {
-		return "", err
-	}
-	return line, nil
 }

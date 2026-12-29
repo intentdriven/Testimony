@@ -21,6 +21,40 @@ import (
 // about it.
 var testProv = mustProvenance("", "", "2026-09-15")
 
+func TestMergeHintForMissingTimelineOnly(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Alice's first session")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadTimeline(dir)
+	if err == nil || !strings.Contains(err.Error(), "testimony merge -session "+session.ShellPath(dir)) {
+		t.Errorf("want merge command for missing timeline, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte("bad row\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = LoadTimeline(dir)
+	if err == nil || strings.Contains(err.Error(), "testimony merge") || !strings.Contains(err.Error(), session.TimelineFile+":1") {
+		t.Errorf("want the malformed timeline line, got %v", err)
+	}
+}
+
+func TestParseTargetsRetainsOnlyRequestedFindings(t *testing.T) {
+	const rows = `{"id":"F-001","t":1}
+{"id":"F-002","t":2}
+{"kind":"verdict","finding":"F-002","verdict":"confirmed"}
+{"id":"F-003","t":3}
+`
+	got, err := ParseTargets(strings.NewReader(rows), "findings", "F-001", "F-003")
+	if err != nil || len(got) != 2 || got[0].ID != "F-001" || got[1].ID != "F-003" {
+		t.Fatalf("targets: %+v, %v", got, err)
+	}
+	_, err = ParseTargets(strings.NewReader(rows+`{"id":"F-002","t":4}`), "findings", "F-001")
+	if err == nil || !strings.Contains(err.Error(), "duplicate finding") {
+		t.Fatalf("missed duplicate beyond target: %v", err)
+	}
+}
+
 func mustProvenance(backend, model, at string) Provenance {
 	p, err := NewProvenance(backend, model, at)
 	if err != nil {
@@ -129,6 +163,7 @@ func TestIngestValidationFailures(t *testing.T) {
 		{"bad id format", `{"id":"F-12","t":22,"type":"bug","severity":3,"quote":"I clicked save and nothing happened","evidence":["utt-004"]}`, "must match"},
 		{"non-F id", `{"id":"X-001","t":22,"type":"bug","severity":3,"quote":"I clicked save and nothing happened","evidence":["utt-004"]}`, "must match"},
 		{"unknown evidence", `{"id":"F-001","t":22,"type":"bug","severity":3,"quote":"I clicked save and nothing happened","evidence":["utt-999","utt-004"]}`, "not found in the timeline"},
+		{"unknown evidence after quote match", `{"id":"F-001","t":22,"type":"bug","severity":3,"quote":"I clicked save","evidence":["utt-004","utt-999"]}`, "not found in the timeline"},
 		{"no spoken anchor", `{"id":"F-001","t":22,"type":"bug","severity":3,"quote":"Save","evidence":["ev-003"]}`, "at least one utt-*"},
 		{"fabricated quote (real elsewhere)", `{"id":"F-001","t":22,"type":"bug","severity":3,"quote":"Save","evidence":["utt-004"]}`, "verbatim substring"},
 		{"quote absent entirely", `{"id":"F-001","t":22,"type":"bug","severity":3,"quote":"I never said this","evidence":["utt-004"]}`, "verbatim substring"},
@@ -593,6 +628,22 @@ func TestEmitRequest(t *testing.T) {
 	}
 }
 
+func TestAnalysisInstructionsMatchIngest(t *testing.T) {
+	dir := writeSession(t, timelineFixture)
+	got, err := EmitRequest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "attribute each finding to a task") || !strings.Contains(got, "no `task` field") {
+		t.Error("task attribution invites an unknown field in the answer")
+	}
+	for _, required := range []string{"`F-NNN`", fmt.Sprintf("at most %d ids", maxEvidence), "no extra fields", "defaults to `A`"} {
+		if !strings.Contains(got, required) {
+			t.Errorf("missing answer constraint %q", required)
+		}
+	}
+}
+
 // TestEmitRequestSanitisesManifestText is the request-injection regression: the
 // manifest is attacker-authorable, because a session directory is an exchange
 // unit, so its App, Participant, and task strings must be sanitised on the way
@@ -708,8 +759,7 @@ func TestEmitRequestPlaceholdersInvisibleOnlyManifestFields(t *testing.T) {
 // TestEmitRequestPlaceholdersInvisibleOnlyManifestFields: the block decided
 // presence and numbered every task on the raw string, then applied
 // session.SafeText on the way out, so a whitespace-only or invisible-only
-// task survived as a content-less numbered item — a phantom referent for the
-// "attribute each finding to a task" instruction, and a task list that
+// task survived as a content-less numbered item, with a task list that
 // disagreed with report.md's (which already filters on the rendered form).
 func TestEmitRequestFiltersBlankTasks(t *testing.T) {
 	dir := t.TempDir()
@@ -955,7 +1005,7 @@ func TestIngestOversizedFindingLeavesPriorFileIntact(t *testing.T) {
 // report and review unable to read the file back (holdsVerdicts, the
 // re-ingest recovery path, bounds only a single line, not the total it
 // scans, so it could still probe and overwrite such a file). Tested against
-// oversizedFindings directly (as
+// encodeFindings directly (as
 // TestWriteFindingsRollsBackOnWriteError tests writeFindings), not through
 // Ingest, for a small and exactly predictable byte count: see
 // TestIngestRejectsOversizedFindingsTotal for the equivalent reachable
@@ -979,7 +1029,7 @@ func TestOversizedFindingsRejectsOversizedTotal(t *testing.T) {
 		decoded = append(decoded, positioned{finding: f, at: i})
 	}
 
-	errs := oversizedFindings(findings, decoded, 0)
+	_, errs := encodeFindings(findings, decoded, nil)
 	joined := errors.Join(errs...)
 	if joined == nil || !strings.Contains(joined.Error(), "file limit") {
 		t.Fatalf("expected a total-size refusal naming the file limit, got %v", joined)
@@ -993,12 +1043,10 @@ func TestOversizedFindingsRejectsOversizedTotal(t *testing.T) {
 
 // TestIngestRejectsOversizedFindingsTotal is the total-size regression
 // reached through the public API, at a fraction of session.MaxAnswerBytes rather than
-// near it: writeFindings and oversizedFindings both encode with Go's default
-// HTML-escaping JSON encoder (deliberately not session.jsonlEncoder, so the
-// two agree with each other, but they disagree with the answer an operator's
-// assistant writes), so a quote or evidence id containing '<', '>', or '&'
+// near it: encodeFindings uses Go's default HTML-escaping JSON encoder,
+// so a quote or evidence id containing '<', '>', or '&'
 // inflates roughly sixfold — one raw byte in the answer becomes a six-byte
-// \uXXXX escape in the line oversizedFindings measures and writeFindings
+// \uXXXX escape in the line encodeFindings measures and commitFindings
 // would persist. Five findings each quoting a ~600,000-byte run of '<' encode
 // to ~17 MiB once written, comfortably over the 16 MiB MaxJSONLBytes total,
 // from a ~3 MiB answer — under a fifth of session.MaxAnswerBytes, so the read-side
@@ -1306,14 +1354,14 @@ func TestIngestCountsProvenanceInTotalSize(t *testing.T) {
 		Quote: "I clicked save and nothing happened", Evidence: []string{"utt-004"}, Status: "unverified",
 	}
 	// One finding, and a provenance budget large enough on its own to blow the
-	// file cap: the check must be reached through the provBytes argument alone.
+	// file cap: the check must be reached through the provLine argument alone.
 	findings = append(findings, f)
 	decoded = append(decoded, positioned{finding: f, at: 1})
 
-	if errs := oversizedFindings(findings, decoded, 0); len(errs) != 0 {
+	if _, errs := encodeFindings(findings, decoded, nil); len(errs) != 0 {
 		t.Fatalf("one small finding was refused with no provenance budget: %v", errors.Join(errs...))
 	}
-	errs := oversizedFindings(findings, decoded, int(session.MaxJSONLBytes))
+	_, errs := encodeFindings(findings, decoded, make([]byte, session.MaxJSONLBytes-1))
 	joined := errors.Join(errs...)
 	if joined == nil || !strings.Contains(joined.Error(), "file limit") {
 		t.Fatalf("the provenance line's bytes were not counted into the total: %v", joined)
@@ -1576,5 +1624,32 @@ func TestNewProvenanceRefusesBacktickOnlyModel(t *testing.T) {
 	// accepted — the refusal is about rendering as nothing, not about the byte.
 	if _, err := NewProvenance(BackendLocal, "x`y", "2026-09-15"); err != nil {
 		t.Fatalf("NewProvenance(model \"x`y\") = %v, want it accepted", err)
+	}
+}
+
+func TestIngestExplainsForeignSpeechIDs(t *testing.T) {
+	dir := writeSession(t, strings.Replace(timelineFixture, "utt-004", "u2", 1))
+	answer := strings.Replace(goodAnswer, "utt-004", "u2", 1)
+	_, err := Ingest(dir, strings.NewReader(answer), testProv)
+	if err == nil {
+		t.Fatal("a finding needs a spoken utt-* anchor")
+	}
+	for _, hint := range []string{"F-001", "u2", "utt-001", session.TranscriptFile, "testimony merge"} {
+		if !strings.Contains(err.Error(), hint) {
+			t.Errorf("missing %q in %v", hint, err)
+		}
+	}
+	if strings.Contains(err.Error(), "not a verbatim substring") {
+		t.Errorf("the quote matches the cited speech: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, session.FindingsFile)); !os.IsNotExist(err) {
+		t.Fatalf("refused answer produced findings: %v", err)
+	}
+	// A supplemental foreign ID cannot invalidate a correct spoken citation.
+	both := timelineFixture + "{\"t\":23,\"src\":\"speech\",\"id\":\"u2\",\"payload\":{\"text\":\"I clicked save and nothing happened\"}}\n"
+	dir = writeSession(t, both)
+	mixed := strings.Replace(goodAnswer, "\"utt-004\"", "\"u2\",\"utt-004\"", 1)
+	if _, err := Ingest(dir, strings.NewReader(mixed), testProv); err != nil {
+		t.Fatalf("valid additional anchor: %v", err)
 	}
 }

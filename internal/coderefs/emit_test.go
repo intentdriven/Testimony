@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -43,6 +44,22 @@ func TestEmitCarriesAnchorQuoteWindowAndRepo(t *testing.T) {
 	}
 }
 
+func TestMappingInstructionsMatchIngest(t *testing.T) {
+	findings := strings.ReplaceAll(string(fixture(t, session.FindingsFile)), `"mode":"A",`, "")
+	req, err := EmitRequest(writeSession(t, session.FindingsFile, findings), repoPath, DefaultWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{fmt.Sprintf("at most %d references", maxRefs), "empty list", "optional `status`", "defaults to `A`", "Finding F-001"} {
+		if !strings.Contains(req, want) {
+			t.Errorf("missing answer constraint %q", want)
+		}
+	}
+	if strings.Contains(req, "Any field outside the six above") {
+		t.Error("rubric rejects the status shown in its own worked answer")
+	}
+}
+
 // Emit checks the repository as ingest does, so a request can never tell the
 // host to resolve anchors against the current directory or a file.
 func TestEmitRefusesBadRepo(t *testing.T) {
@@ -52,6 +69,17 @@ func TestEmitRefusesBadRepo(t *testing.T) {
 	}
 	if _, err := EmitRequest(dir, filepath.Join(repoPath, "src/routes.ts"), 10); err == nil || !strings.Contains(err.Error(), "is not a directory") {
 		t.Fatalf("a file as repository: %v", err)
+	}
+}
+
+func TestEmitCopyableSessionName(t *testing.T) {
+	dir := writeSession(t, session.ManifestFile, `{"session":"2026-07-17_090500"}`)
+	req, err := EmitRequest(dir, repoPath, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(req, "- Session: 2026-07-17_090500\n") {
+		t.Error("the session identifier cannot be copied verbatim into the answer")
 	}
 }
 

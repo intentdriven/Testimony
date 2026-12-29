@@ -45,6 +45,39 @@ func setupSession(t *testing.T) string {
 	return dir
 }
 
+func TestReportReferencesAvailableSources(t *testing.T) {
+	dir := setupSession(t)
+	for _, name := range []string{session.TranscriptFile, session.AudioFile, session.ScreenWebMFile} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("local evidence"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Never invite a reader to follow a redirected source.
+	if err := os.Symlink(session.AudioFile, filepath.Join(dir, session.ScreenFile)); err != nil {
+		t.Fatal(err)
+	}
+	md, err := Render(dir, DefaultWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"[Transcript](transcript.jsonl)", "[Audio](audio.wav)", "[Screen recording](screen.webm)"} {
+		if !strings.Contains(md, source) {
+			t.Errorf("missing portable reference %s", source)
+		}
+	}
+	if strings.Contains(md, dir) || strings.Contains(md, session.ScreenFile) {
+		t.Fatal("unexpected path or link to redirected video")
+	}
+	onlyVideo := setupSession(t)
+	if err := os.WriteFile(filepath.Join(onlyVideo, session.ScreenFile), []byte("capture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	md, err = Render(onlyVideo, DefaultWindow)
+	if err != nil || !strings.Contains(md, "[Screen recording](screen.mp4)") || strings.Contains(md, session.AudioFile) || strings.Contains(md, session.TranscriptFile) {
+		t.Errorf("video-only sources: %v\n%s", err, md)
+	}
+}
+
 // TestRoundTrip exercises the golden path: ingest → review (two verdicts) →
 // report, asserting the append-only property and every status group.
 func TestRoundTrip(t *testing.T) {
@@ -185,7 +218,7 @@ func TestReportAttachesEventsPerUtteranceWithoutIDs(t *testing.T) {
 // TestReportRendersNegativeSessionRelativeTimes is the clamped-clock regression.
 // A recording whose creation_time predates the manifest t0 yields a negative
 // offset, so utterances, events and findings legitimately sit before t0 —
-// analyze.indexTimeline admits findings anchored there. Pre-fix report.clock
+// analyze.indexTimeline admits findings anchored there. Pre-fix session.Clock
 // clamped every negative time to zero and report.end grew its maximum from the
 // zero value, so this fully pre-t0 session rendered every line as [00:00] and
 // claimed a duration of 00:00 rather than its true span ending at -35 s.
@@ -236,6 +269,10 @@ func TestReportClockRoundsSymmetrically(t *testing.T) {
 		want string
 	}{
 		{0, "00:00"},
+		{math.Nextafter(0.5, 0), "00:00"},
+		{math.Nextafter(-0.5, 0), "00:00"},
+		{0.5, "00:01"},
+		{-0.5, "-00:01"},
 		{-0.4, "00:00"},
 		{-0.6, "-00:01"},
 		{61.5, "01:02"},
@@ -243,8 +280,8 @@ func TestReportClockRoundsSymmetrically(t *testing.T) {
 		{-90, "-01:30"},
 		{-3600, "-60:00"},
 	} {
-		if got := clock(tc.sec); got != tc.want {
-			t.Fatalf("clock(%g) = %q, want %q", tc.sec, got, tc.want)
+		if got := session.Clock(tc.sec); got != tc.want {
+			t.Fatalf("session.Clock(%g) = %q, want %q", tc.sec, got, tc.want)
 		}
 	}
 }
@@ -483,14 +520,14 @@ func TestClockRefusesOutOfRangeTime(t *testing.T) {
 		{"positive inf", math.Inf(1)},
 		{"nan", math.NaN()},
 	} {
-		got := clock(tc.sec)
+		got := session.Clock(tc.sec)
 		if got != "--:--" {
-			t.Errorf("clock(%s)=%q, want %q (out-of-range must not reach int conversion)", tc.name, got, "--:--")
+			t.Errorf("session.Clock(%s)=%q, want %q (out-of-range must not reach int conversion)", tc.name, got, "--:--")
 		}
 	}
 	// The ordinary range is unaffected.
-	if got := clock(125); got != "02:05" {
-		t.Fatalf("clock(125)=%q, want 02:05", got)
+	if got := session.Clock(125); got != "02:05" {
+		t.Fatalf("session.Clock(125)=%q, want 02:05", got)
 	}
 }
 
@@ -584,11 +621,8 @@ func TestRenderSortsByTime(t *testing.T) {
 }
 
 // TestRenderRefusesUnknownSrc pins the CheckSrc gate on report's read path.
-// Before it, an entry whose src was neither "speech" nor "event" (reachable
-// only from a hand-edited or exchanged timeline.jsonl) fell out of both render
-// buckets and vanished from the rendered timeline, while end() still counted
-// its time — the report claimed a Duration its own timeline never reached, at
-// exit 0, silently omitting the entry from the human evidence artefact.
+// An unknown source must not extend the duration while its entry goes
+// missing from the rendered timeline.
 func TestRenderRefusesUnknownSrc(t *testing.T) {
 	dir := t.TempDir()
 	if err := session.SaveManifest(dir, session.Manifest{Session: "fixture"}); err != nil {
@@ -610,7 +644,7 @@ func TestRenderRefusesUnknownSrc(t *testing.T) {
 	}
 }
 
-// TestReportPlaceholdersEventWithNoRecognisedPayload pins eventLine's fallback
+// TestReportPlaceholdersEventWithNoRecognisedPayload pins the event fallback
 // for an event entry whose payload carries none of kind/selector/text/value/
 // route (reachable only from a hand-edited or exchanged timeline.jsonl; merge
 // itself refuses a kind-less interaction record). Pre-fix, the joined parts
@@ -671,10 +705,10 @@ func TestReportFindingAnchorFallsBackOnBlankUI(t *testing.T) {
 	}
 }
 
-// TestReportEventLineOmitsSelectorThatRendersEmpty is the eventLine sibling:
+// TestReportEventLineOmitsSelectorThatRendersEmpty checks selector visibility:
 // an event selector made entirely of Unicode format characters (here U+200B
 // ZERO WIDTH SPACE) is non-empty raw but strips to "" under session.SafeText.
-// Pre-fix, eventLine appended mdCode(sel) unconditionally, rendering a bare,
+// Pre-fix, the renderer appended mdCode(sel) unconditionally, rendering a bare,
 // empty code span ("“") in the middle of the line instead of omitting the
 // field.
 func TestReportEventLineOmitsSelectorThatRendersEmpty(t *testing.T) {
@@ -769,7 +803,7 @@ func TestReportFindingAnchorPlaceholdersEmptyEvidence(t *testing.T) {
 // TestReportEventLineOmitsSelectorThatRendersEmpty: timeline.checkInteraction
 // only requires kind's raw bytes be non-empty, so an event whose kind is
 // invisible-only Unicode (here U+200B ZERO WIDTH SPACE) passes validation.
-// Pre-fix, eventLine appended mdInline(raw("kind")) unconditionally — the one
+// Pre-fix, the renderer appended mdInline(raw("kind")) unconditionally — the one
 // field on the line with no rendered-form check — leaving a blank double
 // space where the event name belongs instead of the "—" placeholder every
 // other empty-rendering field falls back to.
@@ -796,14 +830,8 @@ func TestReportEventLinePlaceholdersInvisibleOnlyKind(t *testing.T) {
 	}
 }
 
-// TestReportHeaderPlaceholdersInvisibleOnlyManifestFields is the manifest
-// header sibling of the finding-anchor and event-line rendered-form fixes:
-// the App/Participant header used orDash(man.App) — deciding presence on the
-// raw string, then rendering with mdInline — so an App/Participant that is
-// invisible-only Unicode or whitespace-only was non-empty raw and skipped the
-// "—" placeholder, then rendered to nothing under mdInline. Neither field is
-// validated by session.SaveManifest, so an operator-supplied value reaches
-// this unmodified.
+// The App and Participant fields may be nonempty yet render as blank.
+// Both need the dash placeholder in that case.
 func TestReportHeaderPlaceholdersInvisibleOnlyManifestFields(t *testing.T) {
 	dir := t.TempDir()
 	zeroWidthSpace := string(rune(0x200B))
@@ -852,14 +880,7 @@ func TestReportTitlePlaceholdersInvisibleOnlySession(t *testing.T) {
 	}
 }
 
-// TestReportSpeakerPlaceholdersInvisibleOnlySpeaker is speaker's sibling of
-// the App/Participant/Session placeholder fixes: speaker decided presence on
-// the raw string ("" check) rather than the rendered form
-// (inlineRendersEmpty), the one field in this file that still did. A speaker
-// that is non-empty raw but renders to nothing (invisible-only Unicode) or to
-// whitespace only skipped the "P?" fallback and rendered a blank label with
-// no attribution at all, instead of the placeholder that exists precisely to
-// mark an unknown speaker.
+// An invisible or whitespace-only speaker uses the "P?" placeholder.
 func TestReportSpeakerPlaceholdersInvisibleOnlySpeaker(t *testing.T) {
 	dir := t.TempDir()
 	if err := session.SaveManifest(dir, session.Manifest{Session: "fixture"}); err != nil {
@@ -1124,5 +1145,71 @@ func TestReportProvenanceSanitisesModelAndRubric(t *testing.T) {
 		`{"kind":"provenance","rubric":"testimony-analysis/v1","backend":"cloud","at":"​"}`+"\n"+findingLine+"\n")
 	if strings.Contains(md, "ingested") {
 		t.Fatalf("a blank date left a dangling ingested clause:\n%s", md)
+	}
+}
+
+func TestRenderJoinsDefaultWindowBoundary(t *testing.T) {
+	dir := setupSession(t)
+	const input = `{"t":0.0999999,"src":"event","id":"ev-001","payload":{"kind":"outside"}}
+{"t":0.1,"src":"event","id":"ev-002","payload":{"kind":"boundary"}}
+{"t":2.6,"src":"speech","id":"utt-001","payload":{"t1":3,"text":"Save"}}
+`
+	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Render(dir, 2.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(doc, "\n- [00:00] outside\n") || !strings.Contains(doc, "\n  - [00:00] boundary\n") {
+		t.Fatalf("wrong ownership at the inclusive lower bound:\n%s", doc)
+	}
+}
+
+func TestRenderJoinsFirstAtMixedPrecisionBoundary(t *testing.T) {
+	dir := setupSession(t)
+	const input = `{"t":-0.281,"src":"event","payload":{"kind":"click"}}
+{"t":0.018999999999999996,"src":"speech","payload":{"text":"first"}}
+{"t":0.019,"src":"speech","payload":{"text":"second"}}
+`
+	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Render(dir, 0.3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(doc, "“first”\n  - [") || strings.Count(doc, "click") != 1 {
+		t.Fatalf("click must attach once to the first matching utterance:\n%s", doc)
+	}
+}
+
+func TestRenderOverlappingWindows(t *testing.T) {
+	dir := setupSession(t)
+	const input = `{"t":12,"src":"event","id":"x","payload":{"kind":"after"}}
+{"t":8,"src":"event","id":"x","payload":{"kind":"right"}}
+{"t":1,"src":"speech","id":"u","payload":{"t1":7,"text":"first"}}
+{"t":2,"src":"speech","id":"u","payload":{"t1":3,"text":"nested"}}
+{"t":0,"src":"event","id":"x","payload":{"kind":"left"}}
+{"t":4,"src":"event","id":"x","payload":{"kind":"middle"}}
+{"t":11,"src":"speech","id":"u","payload":{"t1":11,"text":"last"}}
+`
+	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		window float64
+		want   string
+	}{
+		{1, "\n**[00:01] P?:** “first”\n  - [00:00] left\n  - [00:04] middle\n  - [00:08] right\n\n**[00:02] P?:** “nested”\n\n**[00:11] P?:** “last”\n  - [00:12] after\n"},
+		{-1, "- [00:00] left\n\n**[00:01] P?:** “first”\n  - [00:04] middle\n\n**[00:02] P?:** “nested”\n- [00:08] right\n\n**[00:11] P?:** “last”\n- [00:12] after\n"},
+	} {
+		doc, err := Render(dir, tc.window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(doc, "## Timeline\n\n"+tc.want+"\n## Findings") {
+			t.Errorf("window %v: unexpected event ownership or order:\n%s", tc.window, doc)
+		}
 	}
 }

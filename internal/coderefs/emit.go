@@ -45,16 +45,16 @@ func EmitRequest(dir, repo string, window float64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	findings, verdicts, err := loadFindings(dir)
+	findings, verdicts, err := analyze.LoadFindings(dir)
 	if err != nil {
 		return "", err
 	}
 	// Eligibility is checked before the timeline is read, so a session with
 	// nothing to map hears why it is empty rather than being sent to run merge
 	// for a request it could not fill either way.
-	mappable := eligible(findings, verdicts)
+	mappable, eff := analyze.ConfirmedFindings(findings, verdicts, hasAnchor)
 	if len(mappable) == 0 {
-		return "", noMappableFindings(dir, findings, verdicts)
+		return "", noMappableFindings(dir, findings, eff)
 	}
 	entries, err := analyze.LoadTimeline(dir)
 	if err != nil {
@@ -72,7 +72,8 @@ func EmitRequest(dir, repo string, window float64) (string, error) {
 		"answer it with a path that does not exist. Never alter the quote.\n\n")
 
 	b.WriteString("## Instructions\n\n")
-	b.WriteString("Return zero or more references per finding, in finding-id order. For each reference:\n\n")
+	fmt.Fprintf(&b, "Return zero or more references per finding, in finding-id order, with at most %d references in total. "+
+		"If no path is supported, return an empty list for the human reviewer. Ingest requires at least one reference.\n\n", maxRefs)
 	b.WriteString("- **`path`** — the repo-relative path of the file, with forward slashes, no leading " +
 		"`/`, and no `.` or `..` segment. It must exist as a regular file under the repository.\n")
 	b.WriteString("- **`line`** — optional, 1-based: the line the anchor resolves to. Give it only when " +
@@ -90,21 +91,20 @@ func EmitRequest(dir, repo string, window float64) (string, error) {
 	b.WriteString("- `id` — `R-NNN`, zero-padded and unique within your answer.\n")
 	b.WriteString("- `finding` — the id of the confirmed finding this reference resolves.\n")
 	b.WriteString("- `session` — the session this reference belongs to, copied unchanged from the session context below.\n")
-	b.WriteString("- `path` — repo-relative, at most 512 bytes, as described above.\n")
+	fmt.Fprintf(&b, "- `path` — repo-relative, at most %d bytes, as described above.\n", maxPathBytes)
 	b.WriteString("- `line` — optional integer, at least 1 and at most the file's line count.\n")
 	b.WriteString("- `role` — `owner`, `handler`, `route`, or `test`.\n\n")
 	b.WriteString("Reading each finding record below — two of its fields are about the record, not about your reference:\n\n")
 	b.WriteString("- `status` is the finding's **birth state**, and it reads `unverified` on every " +
 		"finding this tool writes: a finding is born a candidate. It is *not* the finding's current " +
 		"status. Every finding below is confirmed, and its header names the date the verdict was recorded.\n")
-	b.WriteString("- `mode` is the capture mode: `A` is the application under test, `B` is reference " +
-		"capture of a third-party app. Only mode `A` findings are eligible, so every finding below is mode `A`.\n\n")
+	b.WriteString("- " + analyze.ModeDescription + " Only mode `A` findings are eligible.\n\n")
 	b.WriteString("Hard constraints (each is enforced when your answer is ingested):\n\n")
 	b.WriteString("- `path` must name an existing regular file under the repository; a path that does not exist, names a directory or a symlink, or escapes the repository is refused.\n")
 	b.WriteString("- `line`, when given, must be within the file's length.\n")
 	b.WriteString("- `finding` must name one of the confirmed findings below; a finding that is unverified, rejected, a duplicate, or carries no selector or route is not eligible.\n")
 	b.WriteString("- `session` must equal the session named below.\n")
-	b.WriteString("- Any field outside the six above — a confidence, a snippet, a note — is refused; the reference carries what ingest can verify, and the human decision is the only quality signal.\n")
+	b.WriteString("- Include only the six fields listed above and the optional `status`. Leave out confidence scores, snippets and notes.\n")
 	b.WriteString("- `status` is ignored: every reference is written as `proposed`, whatever your answer says.\n")
 	b.WriteString("- An answer in which any reference fails a check is refused as a whole, with every error reported.\n\n")
 
@@ -119,7 +119,7 @@ func EmitRequest(dir, repo string, window float64) (string, error) {
 		"return exists under it and that every line is in range; it never writes into it.\n\n")
 
 	b.WriteString("## Session\n\n")
-	fmt.Fprintf(&b, "- Session: %s\n", safeOrNone(man.Session))
+	fmt.Fprintf(&b, "- Session: %s\n", session.RequestSessionName(man.Session))
 	fmt.Fprintf(&b, "- App: %s\n", safeOrNone(man.App))
 	fmt.Fprintf(&b, "- Participant: %s\n", safeOrNone(man.Participant))
 	var tasks []string
@@ -143,10 +143,10 @@ func EmitRequest(dir, repo string, window float64) (string, error) {
 		"eligible. Its header names the anchor to resolve; its own record follows verbatim as it is " +
 		"stored (its `status` is the birth state, see the rubric above), then its event window: the " +
 		"timeline entries around it, in time order, which show the interaction the anchor was part of.\n\n")
-	eff := analyze.EffectiveStatus(findings, verdicts)
-	for _, f := range mappable {
+	writeWindow := drafttests.WindowWriter(&b, drafttests.Windows(entries, mappable, window))
+	for i, f := range mappable {
 		fmt.Fprintf(&b, "Finding %s — %s, severity %d, at [%s], %s, %s:\n\n",
-			session.SafeInline(f.ID), safeOrDash(f.Type), f.Severity, clock(f.T), anchorPhrase(f), confirmedOn(eff[f.ID]))
+			session.SafeInline(f.ID), safeOrDash(f.Type), f.Severity, session.Clock(f.T), anchorPhrase(f), confirmedOn(eff[f.ID]))
 		line, err := json.Marshal(f)
 		if err != nil {
 			return "", err
@@ -157,13 +157,8 @@ func EmitRequest(dir, repo string, window float64) (string, error) {
 
 		b.WriteString("Event window:\n\n")
 		b.WriteString("```jsonl\n")
-		for _, e := range drafttests.Window(entries, f, window) {
-			el, err := json.Marshal(e)
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(session.SafeText(string(el)))
-			b.WriteByte('\n')
+		if err := writeWindow(i); err != nil {
+			return "", err
 		}
 		b.WriteString("```\n\n")
 	}

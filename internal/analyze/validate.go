@@ -20,8 +20,8 @@ const maxEvidence = 64
 // set, the text of each spoken utterance (for verbatim quote matching), the
 // event selector/route sets, and the session's end time.
 type timelineIndex struct {
-	ids       map[string]bool
-	uttText   map[string]string
+	positions map[string]int
+	uttText   map[int]string
 	selectors map[string]bool
 	routes    map[string]bool
 	start     float64
@@ -41,28 +41,20 @@ type timelineIndex struct {
 // on ordinary text, so this changes nothing for a normal session and only closes
 // the shown-vs-validated gap on control-character-bearing (i.e. hostile or
 // hand-edited) transcripts.
-func indexTimeline(entries []timeline.Entry) timelineIndex {
+func indexTimeline(entries []timeline.Entry, positions map[string]int) timelineIndex {
 	idx := timelineIndex{
-		ids:       map[string]bool{},
-		uttText:   map[string]string{},
+		positions: positions,
+		uttText:   map[int]string{},
 		selectors: map[string]bool{},
 		routes:    map[string]bool{},
 	}
 	for i, e := range entries {
-		// An empty id cannot be cited unambiguously — ingest's own duplicate-id
-		// scan (ingest.go) and merge's timeline-id scan both skip it for the same
-		// reason. Indexing it here would let an evidence citation of "" pass the
-		// "found in the timeline" check merely because some id-less entry exists,
-		// rather than because the cited id was ever a real anchor.
-		if id := session.SafeText(e.ID); id != "" {
-			idx.ids[id] = true
-		}
 		end := e.T
 		switch e.Src {
 		case "speech":
 			end = timeline.SpeechEnd(e)
 			if s, ok := e.Payload["text"].(string); ok {
-				idx.uttText[session.SafeText(e.ID)] = session.SafeText(s)
+				idx.uttText[i+1] = session.SafeText(s)
 			}
 		case "event":
 			// As with ids above: gate on the SafeText form, not the raw one. An
@@ -166,8 +158,10 @@ func validate(findings []positioned, idx timelineIndex) []error {
 		}
 
 		// evidence: non-empty, every id real, at least one spoken (utt-*) anchor.
-		hasUtt := false
-		var uttTexts []string
+		hasUtt, matched := false, false
+		var foreignQuoteID string
+		quote := session.SafeText(f.Quote)
+		emptyQuote := strings.TrimSpace(quote) == ""
 		if len(f.Evidence) == 0 {
 			errs = append(errs, fmt.Errorf("%s: evidence must be non-empty", label))
 		}
@@ -179,23 +173,29 @@ func validate(findings []positioned, idx timelineIndex) []error {
 			// was shown (see indexTimeline). The id is normalised once here so the
 			// utt-* anchor test and the uttText lookup agree with the id set.
 			nid := session.SafeText(id)
-			if !idx.ids[nid] {
+			pos := idx.positions[nid]
+			if pos == 0 {
 				errs = append(errs, fmt.Errorf("%s: evidence id %q not found in the timeline", label, id))
 				continue
 			}
-			if strings.HasPrefix(nid, "utt-") {
-				hasUtt = true
-				if txt, ok := idx.uttText[nid]; ok {
-					uttTexts = append(uttTexts, txt)
+			anchor := strings.HasPrefix(nid, "utt-")
+			hasUtt = hasUtt || anchor
+			// An imported transcript can carry a different ID format.
+			// Distinguish a real quote on that speech from an absent quote.
+			if !matched && !emptyQuote && strings.Contains(idx.uttText[pos], quote) {
+				if anchor {
+					matched = true
+				} else if foreignQuoteID == "" {
+					foreignQuoteID = nid
 				}
 			}
 		}
-		if len(f.Evidence) > 0 && !hasUtt {
+		if len(f.Evidence) > 0 && !hasUtt && foreignQuoteID == "" {
 			errs = append(errs, fmt.Errorf("%s: evidence must include at least one utt-* (a spoken anchor)", label))
 		}
 
 		// quote: non-empty and a verbatim substring of one cited evidence
-		// utterance's text. Both sides are compared in SafeText form (uttTexts is
+		// utterance's text. Both sides are compared in SafeText form (uttText is
 		// already sanitised via the index): the agent copies the quote from the
 		// sanitised request, so validating against the raw utterance would reject an
 		// honest verbatim copy whenever the utterance carried a stripped character.
@@ -211,9 +211,11 @@ func validate(findings []positioned, idx timelineIndex) []error {
 		// whitespace. Judge emptiness after trimming, so a quote that sanitises to
 		// nothing-but-whitespace is rejected before the substring test it would
 		// trivially satisfy.
-		if strings.TrimSpace(session.SafeText(f.Quote)) == "" {
+		if emptyQuote {
 			errs = append(errs, fmt.Errorf("%s: quote must be non-empty", label))
-		} else if !containsAny(uttTexts, session.SafeText(f.Quote)) {
+		} else if !matched && foreignQuoteID != "" {
+			errs = append(errs, fmt.Errorf("%s: quote matches speech %q, but analysis requires a spoken utt-* anchor. Give that utterance a unique ID such as utt-001 in %s, rerun testimony merge and update the citation", label, foreignQuoteID, session.TranscriptFile))
+		} else if !matched {
 			errs = append(errs, fmt.Errorf("%s: quote is not a verbatim substring of any cited evidence utterance", label))
 		}
 
@@ -229,13 +231,4 @@ func validate(findings []positioned, idx timelineIndex) []error {
 		}
 	}
 	return errs
-}
-
-func containsAny(texts []string, sub string) bool {
-	for _, t := range texts {
-		if strings.Contains(t, sub) {
-			return true
-		}
-	}
-	return false
 }

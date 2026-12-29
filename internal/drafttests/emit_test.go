@@ -106,6 +106,17 @@ func TestEmitWindowFlagWidensAndNarrows(t *testing.T) {
 	}
 }
 
+func TestEmitCopyableSessionName(t *testing.T) {
+	dir := writeSession(t, session.ManifestFile, `{"session":"2026-07-17_090500"}`)
+	req, err := EmitRequest(dir, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(req, "- Session: 2026-07-17_090500\n") {
+		t.Error("the session identifier cannot be copied verbatim into the answer")
+	}
+}
+
 func TestEmitRequestIsDeterministic(t *testing.T) {
 	dir := writeSession(t)
 	first, err := EmitRequest(dir, 10)
@@ -144,7 +155,7 @@ func TestEmitRefusesWithNoConfirmedFindings(t *testing.T) {
 	if !errors.Is(err, ErrNoConfirmedFindings) {
 		t.Fatalf("refusal does not wrap ErrNoConfirmedFindings: %v", err)
 	}
-	want := "no confirmed findings to draft tests from (5 findings: 0 confirmed, 2 unverified, 1 duplicate, 2 rejected); confirm one with `testimony review -session " + dir + "` first"
+	want := "no confirmed findings to draft tests from (5 findings: 0 confirmed, 2 unverified, 1 duplicate, 2 rejected); confirm one with `testimony review -session " + session.ShellPath(dir) + "` first"
 	if err.Error() != want {
 		t.Fatalf("refusal message:\n got %q\nwant %q", err.Error(), want)
 	}
@@ -283,7 +294,9 @@ func TestEmitPlaceholdersInvisibleOnlyManifestFields(t *testing.T) {
 // validates against); the header names the verdict that confirmed it and the
 // rubric says what `status` is.
 func TestEmitResolvesTheStatusContradiction(t *testing.T) {
-	dir := writeSession(t)
+	// Mode A is the default, so a confirmed finding need not name a mode.
+	findings := strings.ReplaceAll(string(fixture(t, session.FindingsFile)), `"mode":"A",`, "")
+	dir := writeSession(t, session.FindingsFile, findings)
 	got, err := EmitRequest(dir, 10)
 	if err != nil {
 		t.Fatalf("EmitRequest: %v", err)
@@ -301,6 +314,7 @@ func TestEmitResolvesTheStatusContradiction(t *testing.T) {
 		"`status` is the finding's **birth state**",
 		"It is *not* the finding's current status.",
 		"`mode` is the capture mode",
+		"defaults to `A`",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("the rubric does not explain %q:\n%s", want, got)

@@ -2,6 +2,7 @@ package drafttests
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,41 @@ import (
 	"github.com/intentdriven/Testimony/internal/session"
 	"github.com/intentdriven/Testimony/internal/timeline"
 )
+
+func TestRecoveryCommandsQuoteSessionPaths(t *testing.T) {
+	findings := []analyze.Finding{{ID: "F-001"}}
+	drafts := EffectiveStatus([]Draft{{ID: "T-001"}}, nil)
+	for _, err := range []error{noConfirmedFindings("session one", findings, analyze.EffectiveStatus(findings, nil)), noAcceptedDrafts("session one", drafts)} {
+		if !strings.Contains(err.Error(), "-session 'session one'") {
+			t.Errorf("command splits the session path: %v", err)
+		}
+	}
+}
+
+func TestNoPendingDraftWork(t *testing.T) {
+	rejected := `{"id":"F-001","t":1}
+{"kind":"verdict","finding":"F-001","verdict":"rejected"}`
+	if _, err := EmitRequest(writeSession(t, session.FindingsFile, rejected), 10); err == nil || !strings.Contains(err.Error(), "-finding F-NNN -verdict confirmed") {
+		t.Errorf("review skips decided findings, want a correction command: %v", err)
+	}
+	modeB := `{"id":"F-002","t":1,"mode":"B"}
+{"kind":"verdict","finding":"F-002","verdict":"confirmed"}`
+	if _, err := EmitRequest(writeSession(t, session.FindingsFile, modeB), 10); err == nil || strings.Contains(err.Error(), "testimony review") || !strings.Contains(err.Error(), "mode B") {
+		t.Errorf("review cannot make a reference capture eligible: %v", err)
+	}
+	drafts := `{"id":"T-001","severity":1}
+{"kind":"decision","test":"T-001","decision":"accepted"}
+{"kind":"decision","test":"T-001","decision":"rejected"}`
+	if _, err := Render(writeSession(t, session.TestsFile, drafts)); err == nil || !strings.Contains(err.Error(), "testimony review tests -session ") || !strings.Contains(err.Error(), " -test T-NNN -decision accepted") {
+		t.Errorf("review skips decided drafts, want a correction command: %v", err)
+	}
+}
+
+func TestNoDraftsInExistingFile(t *testing.T) {
+	if _, err := Render(writeSession(t, session.TestsFile, "\n")); err == nil || strings.Contains(err.Error(), "testimony review") || !strings.Contains(err.Error(), "tests.jsonl") {
+		t.Errorf("empty tests file has no review candidates: %v", err)
+	}
+}
 
 // fixture reads one testdata file. The fixtures are a session mirroring the
 // bundled example: F-001 confirmed (the one eligible finding), F-002 unverified,
@@ -119,7 +155,8 @@ func ptr(s string) *string { return &s }
 func TestEligibilityHonoursLastVerdict(t *testing.T) {
 	findings, verdicts := loadFixtureFindings(t)
 	got := map[string]bool{}
-	for _, f := range eligible(findings, verdicts) {
+	selected, _ := analyze.ConfirmedFindings(findings, verdicts, nil)
+	for _, f := range selected {
 		got[f.ID] = true
 	}
 	if !got["F-001"] {
@@ -140,7 +177,8 @@ func TestEligibilityHonoursLastVerdict(t *testing.T) {
 		analyze.Verdict{Kind: "verdict", Finding: "F-003", Verdict: "confirmed", At: "2026-09-13"},
 	)
 	got = map[string]bool{}
-	for _, f := range eligible(findings, later) {
+	selected, _ = analyze.ConfirmedFindings(findings, later, nil)
+	for _, f := range selected {
 		got[f.ID] = true
 	}
 	if got["F-001"] {
@@ -154,12 +192,60 @@ func TestEligibilityHonoursLastVerdict(t *testing.T) {
 func TestFindingCountsNamesEveryStatus(t *testing.T) {
 	findings, verdicts := loadFixtureFindings(t)
 	want := "5 findings: 2 confirmed, 1 unverified, 1 duplicate, 1 rejected"
-	if got := findingCounts(findings, verdicts); got != want {
+	if got := findingCounts(findings, analyze.EffectiveStatus(findings, verdicts)); got != want {
 		t.Fatalf("findingCounts = %q, want %q", got, want)
 	}
 }
 
 // --- the event window ------------------------------------------------------
+
+func TestWindowsRetainFindingOrderAndTimeTies(t *testing.T) {
+	entries := []timeline.Entry{
+		{T: 5, ID: "ev-002", Src: "event"},
+		{T: 2, ID: "utt-001", Src: "speech", Payload: map[string]any{"t1": 5.0}},
+		{T: 5, ID: "ev-003", Src: "event"},
+		{T: 1, ID: "ev-001", Src: "event"},
+	}
+	findings := []analyze.Finding{
+		{Evidence: []string{"ev-002"}},
+		{Evidence: []string{"utt-\u200b001", "absent"}},
+		{T: 1, Evidence: []string{"absent"}},
+		{T: 9},
+	}
+	got := Windows(entries, findings, 0)
+	want := []string{"ev-002,ev-003", "utt-001,ev-002,ev-003", "ev-001", ""}
+	if len(got) != len(want) {
+		t.Fatalf("got %d windows for %d findings", len(got), len(want))
+	}
+	for i, w := range got {
+		if ids := strings.Join(entryIDs(w), ","); ids != want[i] {
+			t.Errorf("window %d: got %q, want %q", i, ids, want[i])
+		}
+	}
+	if entries[0].ID != "ev-002" {
+		t.Error("Windows sorted the caller's entries in place")
+	}
+}
+
+func BenchmarkFindingWindows(b *testing.B) {
+	entries := make([]timeline.Entry, 20000)
+	for i := range entries {
+		entries[i] = timeline.Entry{T: float64(i), ID: fmt.Sprintf("ev-%03d", i+1), Src: "event"}
+	}
+	findings := make([]analyze.Finding, 500)
+	for i := range findings {
+		findings[i].Evidence = []string{entries[i*39].ID}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, w := range Windows(entries, findings, 0) {
+			if len(w) != 1 {
+				b.Fatal("missing evidence")
+			}
+		}
+	}
+}
 
 // TestWindowSpansEvidenceWidenedByWindow is the worked example from the spec:
 // F-001 cites utt-004 (22–28 s), ev-003 (19.2 s) and ev-004 (24.1 s), so the
@@ -392,8 +478,8 @@ func TestClockRendersNegativeSessionRelativeTimes(t *testing.T) {
 		{-0.2, "00:00"},
 		{1e12, "--:--"},
 	} {
-		if got := clock(tc.in); got != tc.want {
-			t.Fatalf("clock(%g) = %q, want %q", tc.in, got, tc.want)
+		if got := session.Clock(tc.in); got != tc.want {
+			t.Fatalf("session.Clock(%g) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

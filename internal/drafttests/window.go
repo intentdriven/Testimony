@@ -1,83 +1,137 @@
 package drafttests
 
 import (
+	"encoding/json"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/intentdriven/Testimony/internal/analyze"
 	"github.com/intentdriven/Testimony/internal/session"
 	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
-// Window returns the timeline entries around f, in time order: every entry whose
-// time falls in [lo, hi], where lo and hi span f's cited evidence entries
-// widened by window on both sides.
-//
-// The reproduction steps are the expensive part of a regression test, and this
-// window is the only thing the drafting model is allowed to reconstruct them
-// from — so it must hold the lead-up and the aftermath, not merely the moment.
-// lo is the earliest cited entry's start minus window; hi is the latest cited
-// entry's end (an utterance's t1, via timeline.SpeechEnd) plus window. Evidence
-// ids are matched in their session.SafeText form, the form the request shows and
-// the form analyze already validates against, so an id carrying a stripped byte
-// resolves here exactly as it does there.
-//
-// Speech and event entries are both included: the utterances around the moment
-// are what carry the *expected* behaviour, and the events are what carry the
-// steps. Bounds are inclusive.
-//
-// A finding whose evidence resolves to no entry at all — impossible after
-// analyze -ingest, reachable via a hand-edited findings.jsonl — falls back to
-// [f.T - window, f.T + window], so the finding still arrives with context rather
-// than with nothing.
-//
-// A negative window is legitimate: it narrows the span (and can empty it), the
-// same latitude report's join window allows. The result is not separately
-// capped, because its size is bounded by timeline.jsonl, which already carries
-// the session's total-size limit.
+// Window returns an independent slice around a single finding. For multiple
+// findings use Windows to share the evidence lookup.
 func Window(entries []timeline.Entry, f analyze.Finding, window float64) []timeline.Entry {
-	cited := make(map[string]bool, len(f.Evidence))
-	for _, id := range f.Evidence {
-		if s := session.SafeText(id); s != "" {
-			cited[s] = true
+	return slices.Clone(Windows(entries, []analyze.Finding{f}, window)[0])
+}
+
+type evidenceSpan struct {
+	lo, hi float64
+	found  bool
+}
+
+func (s *evidenceSpan) include(lo, hi float64) {
+	if !s.found || lo < s.lo {
+		s.lo = lo
+	}
+	if !s.found || hi > s.hi {
+		s.hi = hi
+	}
+	s.found = true
+}
+
+// Windows returns one read-only slice per finding in input order. Each slice
+// includes speech and events from the earliest cited start minus window to the
+// latest cited end plus window, inclusive. A negative window narrows the span.
+// Unresolved evidence falls back to the finding's own time.
+func Windows(entries []timeline.Entry, findings []analyze.Finding, window float64) [][]timeline.Entry {
+	// analyze.LoadTimeline already returns chronological entries. Preserve the
+	// order of simultaneous events and leave other callers' input untouched.
+	less := func(i, j int) bool { return entries[i].T < entries[j].T }
+	if !sort.SliceIsSorted(entries, less) {
+		entries = slices.Clone(entries)
+		timeline.SortByTime(entries)
+	}
+
+	// Index just the cited IDs, in the same form analyze validates. A long
+	// timeline may contain many more entries than any finding cites.
+	cited := make(map[string]evidenceSpan, len(findings))
+	for _, f := range findings {
+		for _, raw := range f.Evidence {
+			if id := session.SafeText(raw); id != "" {
+				cited[id] = evidenceSpan{}
+			}
+		}
+	}
+	for _, e := range entries {
+		id := session.SafeText(e.ID)
+		if span, ok := cited[id]; ok {
+			span.include(e.T, timeline.SpeechEnd(e))
+			cited[id] = span
 		}
 	}
 
-	var lo, hi float64
-	found := false
-	for _, e := range entries {
-		if !cited[session.SafeText(e.ID)] {
-			continue
+	out := make([][]timeline.Entry, len(findings))
+	for i, f := range findings {
+		var bounds evidenceSpan
+		for _, id := range f.Evidence {
+			if s := cited[session.SafeText(id)]; s.found {
+				bounds.include(s.lo, s.hi)
+			}
 		}
-		end := timeline.SpeechEnd(e)
-		if !found {
-			lo, hi, found = e.T, end, true
-			continue
+		if !bounds.found {
+			bounds.lo, bounds.hi = f.T, f.T
 		}
-		if e.T < lo {
-			lo = e.T
-		}
-		if end > hi {
-			hi = end
-		}
-	}
-	if !found {
-		lo, hi = f.T, f.T
-	}
-	lo -= window
-	hi += window
-
-	var out []timeline.Entry
-	for _, e := range entries {
-		if e.T >= lo && e.T <= hi {
-			out = append(out, e)
+		start, end := timeline.WindowBounds(bounds.lo, bounds.hi, window)
+		lo := sort.Search(len(entries), func(i int) bool { return entries[i].T >= start })
+		hi := sort.Search(len(entries), func(i int) bool { return entries[i].T > end })
+		if lo < hi {
+			out[i] = entries[lo:hi:hi]
 		}
 	}
-	// Ordered here rather than assumed of the caller: the window is presented to
-	// the model as the sequence to reconstruct steps from, so an out-of-order
-	// timeline.jsonl — which reaches these readers directly when a session is
-	// hand-edited or exchanged — must not hand it a repro in the wrong order.
-	// SliceStable with the same less function timeline.Merge uses leaves a
-	// merge-produced timeline untouched.
-	sort.SliceStable(out, func(i, j int) bool { return out[i].T < out[j].T })
 	return out
+}
+
+// WindowEstimate bounds the initial output reservation using typical header
+// and entry sizes in bytes. Disjoint chronological windows need no cache.
+func WindowEstimate(windows [][]timeline.Entry, header, entry int) (size int, mayOverlap bool) {
+	var last *timeline.Entry
+	for _, window := range windows {
+		size = min(session.MaxJSONLBytes, size+header+entry*len(window))
+		if mayOverlap || len(window) == 0 {
+			continue
+		}
+		if last != nil && window[0].T <= last.T {
+			mayOverlap = true
+		}
+		last = &window[len(window)-1]
+	}
+	return size, mayOverlap
+}
+
+// WindowWriter returns a function that appends one of Windows' read-only
+// slices as JSONL. Both requests can show the same event many times. Reuse
+// its rendered bytes in the growing request, keyed by position rather than
+// the optional entry ID. The caller may append to out but must not reset it.
+func WindowWriter(out *strings.Builder, windows [][]timeline.Entry) func(int) error {
+	type span struct{ start, end int }
+	var written map[*timeline.Entry]span
+	estimate, mayOverlap := WindowEstimate(windows, 256, 128)
+	if mayOverlap {
+		written = make(map[*timeline.Entry]span)
+	}
+	out.Grow(estimate)
+	return func(i int) error {
+		window := windows[i]
+		for j := range window {
+			e := &window[j]
+			if s, ok := written[e]; ok {
+				out.WriteString(out.String()[s.start:s.end])
+				continue
+			}
+			line, err := json.Marshal(e.ForDisplay())
+			if err != nil {
+				return err
+			}
+			start := out.Len()
+			out.WriteString(session.SafeText(string(line)))
+			out.WriteByte('\n')
+			if written != nil {
+				written[e] = span{start, out.Len()}
+			}
+		}
+		return nil
+	}
 }

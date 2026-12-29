@@ -38,16 +38,16 @@ func EmitRequest(dir string, window float64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	findings, verdicts, err := loadFindings(dir)
+	findings, verdicts, err := analyze.LoadFindings(dir)
 	if err != nil {
 		return "", err
 	}
 	// Eligibility is checked before the timeline is read, so a session with
 	// nothing to draft from hears why it is empty rather than being sent to run
 	// merge for a request it could not fill either way.
-	confirmed := eligible(findings, verdicts)
+	confirmed, eff := analyze.ConfirmedFindings(findings, verdicts, nil)
 	if len(confirmed) == 0 {
-		return "", noConfirmedFindings(dir, findings, verdicts)
+		return "", noConfirmedFindings(dir, findings, eff)
 	}
 	// analyze.LoadTimeline, not a local reader: the event window must not be built
 	// over a timeline whose entry ids are ambiguous or whose src this pipeline
@@ -100,8 +100,7 @@ func EmitRequest(dir string, window float64) (string, error) {
 		"status. The human verdict records that confirmed these findings live alongside them and are " +
 		"not shown here; every finding below is confirmed, and its header names the date the verdict " +
 		"was recorded.\n")
-	b.WriteString("- `mode` is the capture mode: `A` is the application under test, `B` is reference " +
-		"capture of a third-party app. Only mode `A` findings are eligible, so every finding below is mode `A`.\n\n")
+	b.WriteString("- " + analyze.ModeDescription + " Only mode `A` findings are eligible.\n\n")
 	b.WriteString("Hard constraints (each is enforced when your answer is ingested):\n\n")
 	b.WriteString("- `rationale_quote` must **equal** the source finding's `quote` — byte for byte, not a re-derivation from the utterance. The drafting step carries evidence forward; it never introduces any.\n")
 	b.WriteString("- `severity` must equal the source finding's `severity`. Triage order is a human product and is not yours to choose.\n")
@@ -125,7 +124,7 @@ func EmitRequest(dir string, window float64) (string, error) {
 	// terminal-control and Trojan-Source bytes json.Marshal passes through; JSON's
 	// own structural bytes are ASCII and pass through unchanged.
 	b.WriteString("## Session\n\n")
-	fmt.Fprintf(&b, "- Session: %s\n", safeOrNone(man.Session))
+	fmt.Fprintf(&b, "- Session: %s\n", session.RequestSessionName(man.Session))
 	fmt.Fprintf(&b, "- App: %s\n", safeOrNone(man.App))
 	fmt.Fprintf(&b, "- Participant: %s\n", safeOrNone(man.Participant))
 	// Presence and numbering are decided per task on the rendered form, not raw
@@ -161,10 +160,10 @@ func EmitRequest(dir string, window float64) (string, error) {
 	// substituting one field would make the record it is shown differ from the record
 	// ingest validates against — the shown-vs-validated gap this package closes
 	// everywhere else.
-	eff := analyze.EffectiveStatus(findings, verdicts)
-	for _, f := range confirmed {
+	writeWindow := WindowWriter(&b, Windows(entries, confirmed, window))
+	for i, f := range confirmed {
 		fmt.Fprintf(&b, "Finding %s — %s, severity %d, at [%s], %s:\n\n",
-			session.SafeInline(f.ID), safeOrDash(f.Type), f.Severity, clock(f.T), confirmedOn(eff[f.ID]))
+			session.SafeInline(f.ID), safeOrDash(f.Type), f.Severity, session.Clock(f.T), confirmedOn(eff[f.ID]))
 		line, err := json.Marshal(f)
 		if err != nil {
 			return "", err
@@ -175,13 +174,8 @@ func EmitRequest(dir string, window float64) (string, error) {
 
 		b.WriteString("Event window:\n\n")
 		b.WriteString("```jsonl\n")
-		for _, e := range Window(entries, f, window) {
-			el, err := json.Marshal(e)
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(session.SafeText(string(el)))
-			b.WriteByte('\n')
+		if err := writeWindow(i); err != nil {
+			return "", err
 		}
 		b.WriteString("```\n\n")
 	}

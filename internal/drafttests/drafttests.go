@@ -16,18 +16,13 @@
 package drafttests
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
-	"path/filepath"
 	"reflect"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/intentdriven/Testimony/internal/analyze"
@@ -47,12 +42,6 @@ const (
 	maxTitle = 200
 	maxSteps = 32
 )
-
-// maxClockSeconds bounds a value clock will format, mirroring report and review:
-// a real session stamp is minutes to hours, and 1e9 seconds (~31 years) stays
-// well inside int64 so the float64→int conversion in clock can never go out of
-// range on an attacker-authored findings.jsonl time.
-const maxClockSeconds = 1e9
 
 // Draft is one proposed regression test — one line of tests.jsonl. Draft lines
 // carry no "kind" field; the schema is closed (ingest decodes with
@@ -82,8 +71,8 @@ type Decision struct {
 
 // Edit is the closed subset of a draft's fields a human decision may replace.
 // It deliberately cannot reach id, finding, session, severity, or
-// rationale_quote: those are the draft's link to the evidence it came from, and
-// the only way to change the link is to reject the draft and ingest a new one.
+// rationale_quote. These fields tie the draft to its evidence. Any decision,
+// including rejection, prevents ingest from replacing the drafts in this file.
 // Each field is a pointer so an absent member stays distinguishable from one
 // present but empty — an empty replacement is refused rather than silently
 // treated as "keep".
@@ -122,16 +111,14 @@ func ParseDecisionFlag(s string) (string, error) {
 // lines. A missing file returns an error satisfying fs.ErrNotExist so callers
 // can render an absence notice.
 func Load(dir string) ([]Draft, []Decision, error) {
-	path := filepath.Join(dir, session.TestsFile)
-	// Route through the read-side no-follow guard, not plain os.Open: tests.jsonl
-	// in an exchanged (attacker-authored) session may be a symlink or a FIFO, and
-	// a FIFO would block this open in open(2) for ever.
-	f, err := session.OpenFileNoFollowRead(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer f.Close()
-	return ParseRecords(f, path)
+	return LoadForSession(dir, session.Manifest{})
+}
+
+// LoadForSession reads the drafts using an already loaded session manifest.
+func LoadForSession(dir string, man session.Manifest) ([]Draft, []Decision, error) {
+	return session.LoadReviewRecords(dir, session.TestsFile, man, ParseRecords, func(p *Draft) (string, string) {
+		return p.ID, p.Session
+	})
 }
 
 // ParseRecords splits a tests.jsonl stream into draft and decision records,
@@ -139,10 +126,16 @@ func Load(dir string) ([]Draft, []Decision, error) {
 // decision carrying an out-of-enum value is ignored rather than applied, and the
 // file is held to both the per-line and the total-size JSONL caps. name labels
 // errors. Load is ParseRecords over the on-disk file opened through the
-// no-follow guard; AppendDecision reuses it to re-read the current drafts
+// no-follow guard. AppendDecision uses the same parser to check the target
 // through its own already-locked descriptor, so the re-check and the append
 // observe the same file under one lock.
 func ParseRecords(r io.Reader, name string) ([]Draft, []Decision, error) {
+	return parseRecords(r, name, "", "")
+}
+
+// A nonempty target keeps only the draft needed under the append lock. All
+// lines still pass the same decoding, size, and duplicate checks.
+func parseRecords(r io.Reader, name, target, pending string) ([]Draft, []Decision, error) {
 	var drafts []Draft
 	var decisions []Decision
 	// Draft ids must be unique across the file, for the reason finding ids must
@@ -153,36 +146,41 @@ func ParseRecords(r io.Reader, name string) ([]Draft, []Decision, error) {
 	// raw ids distinct only by stripped bytes count as the collision they display
 	// as.
 	seenID := map[string]bool{}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), session.MaxJSONLLine)
+	sc := session.NewLineScanner(r, session.MaxJSONLLine, session.MaxJSONLBytes)
+	// Decode each proposal and decision once. The pointer shadows the
+	// required field so its absence remains distinguishable from zero.
+	type record struct {
+		Draft
+		Decision
+		Severity *int `json:"severity"`
+	}
+	type header = struct {
+		Kind     string `json:"kind"`
+		Severity *int   `json:"severity"`
+	}
+	var probe record
+	selectFields := func(h header) any {
+		probe.Severity = h.Severity
+		if h.Kind == "decision" {
+			return &probe.Decision
+		}
+		if h.Severity == nil {
+			return nil
+		}
+		return &probe.Draft
+	}
 	line := 0
-	var total int64
 	for sc.Scan() {
 		line++
 		raw := sc.Bytes()
-		// A per-line cap alone leaves the file's total size unbounded: a
-		// hand-edited or exchanged tests.jsonl built from many small,
-		// individually-legal lines would otherwise drive this loop's per-line
-		// allocation well past the bytes on disk.
-		total += int64(len(raw)) + 1
-		if total > session.MaxJSONLBytes {
-			return nil, nil, fmt.Errorf("%s: exceeds %d bytes across %d lines; refusing to read", name, session.MaxJSONLBytes, line)
-		}
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-		var probe struct {
-			Kind     string `json:"kind"`
-			Severity *int   `json:"severity"`
-		}
-		if err := json.Unmarshal(raw, &probe); err != nil {
+		if err := session.DecodeReviewRecord(raw, &probe, selectFields); err != nil {
 			return nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
 		}
 		if probe.Kind == "decision" {
-			var d Decision
-			if err := json.Unmarshal(raw, &d); err != nil {
-				return nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
-			}
+			d := probe.Decision
 			// The decision enum is closed (accepted|edited|rejected). A decision
 			// carrying any other value — a typo, an empty string, or a foreign value
 			// from a shared or hand-edited session — is not representable, so it is
@@ -192,7 +190,12 @@ func ParseRecords(r io.Reader, name string) ([]Draft, []Decision, error) {
 			if !decisionSet[d.Decision] {
 				continue
 			}
-			decisions = append(decisions, d)
+			if err := session.CheckPending(name, pending, d.Test); err != nil {
+				return nil, nil, err
+			}
+			if target == "" {
+				decisions = append(decisions, d)
+			}
 			continue
 		}
 		// A line that is JSON null (or {}) decodes cleanly into a value-typed Draft
@@ -205,10 +208,8 @@ func ParseRecords(r io.Reader, name string) ([]Draft, []Decision, error) {
 		if probe.Severity == nil {
 			return nil, nil, fmt.Errorf("%s:%d: not a test draft or decision record (missing severity)", name, line)
 		}
-		var d Draft
-		if err := json.Unmarshal(raw, &d); err != nil {
-			return nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
-		}
+		d := probe.Draft
+		d.Severity = *probe.Severity
 		id := session.SafeText(d.ID)
 		// An empty (or whitespace-only) id is refused on its own terms rather than
 		// folded into the duplicate check below: a draft's id is never optional, and
@@ -221,7 +222,9 @@ func ParseRecords(r io.Reader, name string) ([]Draft, []Decision, error) {
 			return nil, nil, fmt.Errorf("%s:%d: duplicate test draft id %q; each draft must have a unique id", name, line, d.ID)
 		}
 		seenID[id] = true
-		drafts = append(drafts, d)
+		if target == "" || id == target {
+			drafts = append(drafts, d)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", name, err)
@@ -309,83 +312,15 @@ func draftByID(drafts []Draft, id string) *Draft {
 	return nil
 }
 
-// eligible returns the findings a draft may reference: those whose effective
-// status is "confirmed" and whose mode is not "B", in id order.
-//
-// Effective status is not recomputed here — analyze.EffectiveStatus is the
-// single helper review and report already use — so "the last verdict wins" is
-// true for free: a finding confirmed and later rejected is not eligible, and one
-// rejected and later confirmed is. A duplicate is never eligible even when its
-// target is confirmed: the canonical finding is the one that carries the
-// evidence. Mode B (reference capture) is excluded because a design preference
-// has nothing to regress against; nothing produces Mode B today, so the
-// exclusion is a guard rather than a live filter. type is deliberately not
-// filtered: the acceptance criterion names a confirmed finding without
-// qualification, the request carries each finding's type so the model can
-// calibrate, and a draft with nothing to regress against is what the reject verb
-// is for.
-func eligible(findings []analyze.Finding, verdicts []analyze.Verdict) []analyze.Finding {
-	eff := analyze.EffectiveStatus(findings, verdicts)
-	var out []analyze.Finding
-	for _, f := range findings {
-		if eff[f.ID].Value == "confirmed" && f.Mode != "B" {
-			out = append(out, f)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
 // findingCounts renders the by-status tally the no-confirmed-findings refusal
 // names, so an operator staged empty can see why.
-func findingCounts(findings []analyze.Finding, verdicts []analyze.Verdict) string {
-	eff := analyze.EffectiveStatus(findings, verdicts)
+func findingCounts(findings []analyze.Finding, eff map[string]analyze.Status) string {
 	n := map[string]int{}
 	for _, f := range findings {
 		n[eff[f.ID].Value]++
 	}
 	return fmt.Sprintf("%d findings: %d confirmed, %d unverified, %d duplicate, %d rejected",
 		len(findings), n["confirmed"], n["unverified"], n["duplicate"], n["rejected"])
-}
-
-// draftCounts is findingCounts' sibling for the no-accepted-drafts refusal.
-func draftCounts(drafts []Draft, decisions []Decision) string {
-	eff := EffectiveStatus(drafts, decisions)
-	n := map[string]int{}
-	for _, d := range drafts {
-		n[eff[d.ID].Value]++
-	}
-	return fmt.Sprintf("%d drafts: %d accepted, %d edited, %d proposed, %d rejected",
-		len(drafts), n["accepted"], n["edited"], n["proposed"], n["rejected"])
-}
-
-// clock renders a session-relative time as [MM:SS]. Negative times are
-// legitimate — an external recording whose creation_time predates the manifest
-// t0 yields a negative offset, and analyze.indexTimeline deliberately admits
-// findings anchored there — so the sign is rendered rather than clamped away.
-// This mirrors report.clock and review.clock; see the note in drafttests_test.go
-// about the duplication.
-func clock(sec float64) string {
-	// Defend the float64→int conversion below against a non-finite or
-	// astronomically large sec from a hand-authored findings.jsonl: int(sec+0.5)
-	// would be an out-of-range conversion the Go spec leaves
-	// implementation-defined, printing a nonsensical stamp on the surface where
-	// the operator decides a draft's fate.
-	if math.IsNaN(sec) || math.Abs(sec) > maxClockSeconds {
-		return "--:--"
-	}
-	neg := sec < 0
-	if neg {
-		sec = -sec
-	}
-	s := int(sec + 0.5)
-	sign := ""
-	// The sign is taken from the rounded value, not the raw one, so a time a
-	// fraction of a second before t0 prints as 00:00 rather than "-00:00".
-	if neg && s > 0 {
-		sign = "-"
-	}
-	return fmt.Sprintf("%s%02d:%02d", sign, s/60, s%60)
 }
 
 // ErrNoConfirmedFindings marks the refusal that stages an empty drafting step
@@ -403,40 +338,39 @@ var ErrNoConfirmedFindings = errors.New("no confirmed findings to draft tests fr
 // refusal.
 var ErrNoAcceptedDrafts = errors.New("no accepted test drafts to render")
 
-func noConfirmedFindings(dir string, findings []analyze.Finding, verdicts []analyze.Verdict) error {
-	return fmt.Errorf("%w (%s); confirm one with `testimony review -session %s` first",
-		ErrNoConfirmedFindings, findingCounts(findings, verdicts), dir)
-}
-
-func noAcceptedDrafts(dir string, drafts []Draft, decisions []Decision) error {
-	return fmt.Errorf("%w (%s); accept one with `testimony review -session %s -kind tests` first",
-		ErrNoAcceptedDrafts, draftCounts(drafts, decisions), dir)
-}
-
-// loadFindings reads the session's findings, hinting to run `analyze -ingest`
-// first when there is none — every mode of this package needs them, because a
-// draft is only ever a proposal about a finding a human confirmed.
-func loadFindings(dir string) ([]analyze.Finding, []analyze.Verdict, error) {
-	// The analysis provenance is discarded: the drafting layer has its own rubric
-	// and its own record, and which backend coded a finding changes no instruction
-	// in the drafting request.
-	_, findings, verdicts, err := analyze.Load(dir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("no %s (run `testimony analyze -ingest` first)", session.FindingsFile)
-		}
-		return nil, nil, err
+func noConfirmedFindings(dir string, findings []analyze.Finding, eff map[string]analyze.Status) error {
+	hint := analyze.ConfirmationHint(dir, findings, eff, nil)
+	if hint == "" {
+		hint = "drafting requires a finding from the application under test (mode B is excluded)"
 	}
-	return findings, verdicts, nil
+	return fmt.Errorf("%w (%s); %s", ErrNoConfirmedFindings, findingCounts(findings, eff), hint)
+}
+
+func noAcceptedDrafts(dir string, eff map[string]Status) error {
+	n := map[string]int{}
+	for _, st := range eff {
+		n[st.Value]++
+	}
+	counts := fmt.Sprintf("%d drafts: %d accepted, %d edited, %d proposed, %d rejected",
+		len(eff), n["accepted"], n["edited"], n["proposed"], n["rejected"])
+	if n["proposed"] != 0 {
+		return fmt.Errorf("%w (%s); accept one with `testimony review tests -session %s` first",
+			ErrNoAcceptedDrafts, counts, session.ShellPath(dir))
+	}
+	if n["rejected"] != 0 {
+		return fmt.Errorf("%w (%s); to correct a mistaken rejection, use `testimony review tests -session %s -test T-NNN -decision accepted`",
+			ErrNoAcceptedDrafts, counts, session.ShellPath(dir))
+	}
+	return fmt.Errorf("%w (%s); check %s for missing drafts", ErrNoAcceptedDrafts, counts, session.TestsFile)
 }
 
 // loadDrafts reads the session's drafts and decisions, hinting to run
 // `draft-tests -ingest` first when there is no tests.jsonl yet.
-func loadDrafts(dir string) ([]Draft, []Decision, error) {
-	drafts, decisions, err := Load(dir)
+func loadDrafts(dir string, man session.Manifest) ([]Draft, []Decision, error) {
+	drafts, decisions, err := LoadForSession(dir, man)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("no %s (run `testimony draft-tests -ingest` first)", session.TestsFile)
+			return nil, nil, fmt.Errorf("no %s (run `testimony draft tests -ingest FILE -session %s` first)", session.TestsFile, session.ShellPath(dir))
 		}
 		return nil, nil, err
 	}

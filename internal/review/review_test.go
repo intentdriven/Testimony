@@ -3,12 +3,14 @@ package review
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/intentdriven/Testimony/internal/analyze"
 	"github.com/intentdriven/Testimony/internal/session"
@@ -43,6 +45,33 @@ func findingLines(t *testing.T, dir string) []string {
 		}
 	}
 	return out
+}
+
+func TestRecordVerdictRequiresDisplayedRevision(t *testing.T) {
+	dir := writeSession(t)
+	shown, history, err := analyze.LoadFindings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := Options{Dir: dir, Finding: "F-001", Verdict: "rejected", Out: io.Discard,
+		Today: "2026-12-28"}
+	displayed := Revision(shown, history)
+	// The snapshot is from before the CLI decision, but the proposal
+	// itself is unchanged. Checking just the proposal cannot detect this.
+	if err := RecordVerdict(Options{Dir: dir, Finding: "F-001", Verdict: "confirmed",
+		Out: io.Discard, Today: browser.Today}, shown); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordAtRevision(browser, shown, displayed); !errors.Is(err, ErrStaleReview) {
+		t.Fatalf("same finding and stale verdict history: %v", err)
+	}
+	current, decisions, err := analyze.LoadFindings(dir)
+	if err != nil || len(decisions) != 1 || decisions[0].Verdict != "confirmed" {
+		t.Fatalf("conflict changed history: %+v, %v", decisions, err)
+	}
+	if _, err := RecordAtRevision(browser, current, Revision(current, decisions)); err != nil {
+		t.Fatalf("fresh correction failed: %v", err)
+	}
 }
 
 func TestParseVerdictFlag(t *testing.T) {
@@ -99,6 +128,39 @@ func TestNonInteractiveDuplicate(t *testing.T) {
 	st := analyze.EffectiveStatus(findings, verdicts)["F-002"]
 	if st.Value != "duplicate" || st.Of != "F-001" {
 		t.Fatalf("F-002 status: %+v, want duplicate of F-001", st)
+	}
+}
+
+func TestDuplicateRefusesReusedTargetID(t *testing.T) {
+	for _, mode := range []string{"single", "interactive"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := writeSession(t)
+			_, shown, _, err := analyze.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Before the first verdict lands, re-analysis can replace F-001
+			// under the same ID while leaving the judged F-002 untouched.
+			changed := strings.Replace(findingsFixture, "I clicked save and nothing happened", "The menu is missing", 1)
+			path := filepath.Join(dir, session.FindingsFile)
+			if err := os.WriteFile(path, []byte(changed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{Dir: dir, Out: io.Discard, Today: "2026-07-17"}
+			if mode == "single" {
+				opts.Finding, opts.Verdict = "F-002", "duplicate-of-F-001"
+				err = RecordVerdict(opts, shown)
+			} else {
+				opts.In = strings.NewReader("s\nd\nF-001\n")
+				err = walk(opts, shown, nil)
+			}
+			if err == nil || !strings.Contains(err.Error(), "F-001 changed since review started") {
+				t.Errorf("expected a changed duplicate target error, got %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != changed {
+				t.Errorf("the refused duplicate must leave findings untouched: %v", err)
+			}
+		})
 	}
 }
 
@@ -171,6 +233,26 @@ func TestRunRefusesNonexistentSessionDir(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), dir) {
 		t.Fatalf("error must name the session directory %q, got %v", dir, err)
+	}
+}
+
+func TestMissingRecordsShowCompleteIngestCommand(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Alice's first session")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, command string }{
+		{KindFindings, "testimony analyze -ingest FILE"},
+		{KindTests, "testimony draft tests -ingest FILE"},
+		{KindRefs, "testimony map code -ingest FILE -repo DIR"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			err := Run(Options{Dir: dir, Kind: tc.kind, Out: io.Discard})
+			want := tc.command + " -session " + session.ShellPath(dir)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("want command %q, got %v", want, err)
+			}
+		})
 	}
 }
 
@@ -283,7 +365,7 @@ func TestInteractiveQuitStops(t *testing.T) {
 
 // TestUnrecognisedChoiceErrorIsTrimmed proves the unrecognised-choice error
 // echoes the same trimmed value the switch actually matched against, not the
-// raw line readLine returns (which keeps its trailing '\n', and any
+// raw line Prompt.Line returns (which keeps its trailing '\n', and any
 // surrounding whitespace the analyst's terminal happened to send). Pre-fix
 // the error interpolated the untrimmed choice, so typing "x" printed
 // `unrecognised choice "x\n"` — a message that visibly disagreed with what
@@ -559,8 +641,8 @@ func TestVerifyTargetErrorSanitisesFindingID(t *testing.T) {
 	// not present in the file, so verifyTarget takes its cur==nil branch.
 	evilID := "\x1b]0;pwned\x07F-404"
 	rec := analyze.Verdict{Kind: "verdict", Finding: evilID, Verdict: "confirmed", At: "2026-07-17"}
-	expect := &analyze.Finding{ID: evilID, T: 1, Type: "bug", Severity: 3, Quote: "x", Evidence: []string{"utt-001"}}
-	err := AppendVerdict(dir, rec, expect)
+	expect := analyze.Finding{ID: evilID, T: 1, Type: "bug", Severity: 3, Quote: "x", Evidence: []string{"utt-001"}}
+	err := AppendVerdict(dir, rec, []analyze.Finding{expect})
 	if err == nil {
 		t.Fatal("AppendVerdict accepted a verdict for an absent finding; want a mismatch error")
 	}
@@ -621,8 +703,8 @@ func TestReviewErrorPathsSanitiseFindingIDs(t *testing.T) {
 		}
 		rec := analyze.Verdict{Kind: "verdict", Finding: evilID, Verdict: "confirmed", At: "2026-07-22"}
 		// The snapshot differs in quote: the finding was rewritten since review started.
-		expect := &analyze.Finding{ID: evilID, T: 22, Type: "bug", Severity: 3, Quote: "different", Evidence: []string{"utt-004"}}
-		assertClean(t, AppendVerdict(dir, rec, expect), "F-001")
+		expect := analyze.Finding{ID: evilID, T: 22, Type: "bug", Severity: 3, Quote: "different", Evidence: []string{"utt-004"}}
+		assertClean(t, AppendVerdict(dir, rec, []analyze.Finding{expect}), "F-001")
 	})
 
 	t.Run("verifyTarget duplicate target gone", func(t *testing.T) {
@@ -632,8 +714,8 @@ func TestReviewErrorPathsSanitiseFindingIDs(t *testing.T) {
 			t.Fatalf("write findings: %v", err)
 		}
 		rec := analyze.Verdict{Kind: "verdict", Finding: "F-001", Verdict: "duplicate", Of: evilPrefix + "F-999", At: "2026-07-22"}
-		expect := &analyze.Finding{ID: "F-001", T: 22, Type: "bug", Severity: 3, Quote: "a", Evidence: []string{"utt-004"}}
-		assertClean(t, AppendVerdict(dir, rec, expect), "F-999")
+		expect := analyze.Finding{ID: "F-001", T: 22, Type: "bug", Severity: 3, Quote: "a", Evidence: []string{"utt-004"}}
+		assertClean(t, AppendVerdict(dir, rec, []analyze.Finding{expect}), "F-999")
 	})
 }
 
@@ -660,7 +742,7 @@ func TestAppendVerdictRefusesSymlink(t *testing.T) {
 // TestPrintFindingRendersNegativeSessionRelativeTimes is the clamped-clock
 // regression, the sibling of the one fixed in internal/report. A recording
 // whose creation_time predates the manifest t0 yields a negative offset, and
-// analyze.indexTimeline admits findings anchored there. Pre-fix review.clock
+// analyze.indexTimeline admits findings anchored there. Pre-fix session.Clock
 // clamped every negative time to zero, so the review prompt stamped a pre-t0
 // finding as [00:00] — the wrong moment, shown on the surface where the analyst
 // actually records the verdict.
@@ -683,10 +765,7 @@ func TestPrintFindingRendersNegativeSessionRelativeTimes(t *testing.T) {
 // TestClockRoundsSymmetrically guards the sign-splitting arithmetic in clock: a
 // negative time must round by magnitude the way its positive twin does, so the
 // digits never disagree across the sign and a time a fraction of a second
-// before t0 never prints the nonsense "-00:00". The expectations match
-// report.clock deliberately — the two helpers are byte-identical, and if a
-// third caller ever needs one they belong in a shared home (a small formatting
-// helper in internal/session, alongside SafeText) rather than a third copy.
+// before t0 never appears as negative zero.
 func TestClockRoundsSymmetrically(t *testing.T) {
 	for _, tc := range []struct {
 		sec  float64
@@ -708,14 +787,14 @@ func TestClockRoundsSymmetrically(t *testing.T) {
 		{math.Inf(1), "--:--"},
 		{math.NaN(), "--:--"},
 	} {
-		if got := clock(tc.sec); got != tc.want {
-			t.Fatalf("clock(%g) = %q, want %q", tc.sec, got, tc.want)
+		if got := session.Clock(tc.sec); got != tc.want {
+			t.Fatalf("session.Clock(%g) = %q, want %q", tc.sec, got, tc.want)
 		}
 	}
 }
 
 // TestAppendVerdictRefusesOversizedLine is the write-side twin of
-// analyze.oversizedFindings. Every JSONL reader scans with a MaxJSONLLine-capped
+// analyze.encodeFindings. Every JSONL reader scans with a MaxJSONLLine-capped
 // buffer, so a verdict line past that cap is durably unreadable and bricks the
 // whole findings.jsonl — the verdict history this package exists to protect — on
 // the next Load/review/report. A finding id can arrive just under the cap from an
@@ -745,7 +824,7 @@ func TestAppendVerdictRefusesOversizedLine(t *testing.T) {
 
 // TestAppendVerdictRefusesOversizedTotal is the write-side twin of
 // TestReadJSONLRefusesOversizedTotal (session package) and
-// analyze.oversizedFindings' total-size check: a findings.jsonl built by
+// analyze.encodeFindings' total-size check: a findings.jsonl built by
 // analyze -ingest can legally sit right at MaxJSONLBytes, and appending even one
 // small verdict record used to push it past the cap unchecked — durably
 // bricking every existing finding and verdict, since analyze.Load, review, and
@@ -881,7 +960,7 @@ func TestAppendVerdictRefusesReingestedFinding(t *testing.T) {
 	}
 
 	rec := analyze.Verdict{Kind: "verdict", Finding: "F-001", Verdict: "confirmed", At: "2026-07-17"}
-	err := AppendVerdict(dir, rec, &shown)
+	err := AppendVerdict(dir, rec, []analyze.Finding{shown})
 	if err == nil || !strings.Contains(err.Error(), "changed since review started") {
 		t.Fatalf("expected a changed-finding refusal, got %v", err)
 	}
@@ -909,7 +988,7 @@ func TestAppendVerdictAcceptsUnchangedFinding(t *testing.T) {
 		Status:   "unverified",
 	}
 	rec := analyze.Verdict{Kind: "verdict", Finding: "F-001", Verdict: "confirmed", At: "2026-07-17"}
-	if err := AppendVerdict(dir, rec, &shown); err != nil {
+	if err := AppendVerdict(dir, rec, []analyze.Finding{shown}); err != nil {
 		t.Fatalf("AppendVerdict on an unchanged finding: %v", err)
 	}
 	_, _, verdicts, err := analyze.Load(dir)
@@ -984,6 +1063,115 @@ func TestRunDispatchesKindTests(t *testing.T) {
 
 const refFixture = `{"id":"R-001","finding":"F-001","session":"s","path":"src/a.ts","line":1,"role":"owner","status":"proposed"}
 `
+
+type failPrompt string
+
+func (f failPrompt) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), string(f)) {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+func TestReviewDoesNotActOnFailedPrompts(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, file, seed, answer, prompt string
+	}{
+		{"finding", KindFindings, session.FindingsFile, findingsFixture, "c", "[c]onfirm"},
+		{"duplicate target", KindFindings, session.FindingsFile, findingsFixture, "d\nF-002", "duplicate of ("},
+		{"draft", KindTests, session.TestsFile, draftFixture, "a", "[a]ccept"},
+		{"edit", KindTests, session.TestsFile, draftFixture, "e\n\n\n\npartial", "observed ["},
+		{"reference", KindRefs, session.RefsFile, refFixture, "a", "[a]ccept"},
+	} {
+		for _, failure := range []string{"read", "write"} {
+			t.Run(tc.name+"/"+failure, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, tc.file)
+				if err := os.WriteFile(path, []byte(tc.seed), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				opts := Options{Dir: dir, Kind: tc.kind, IsTTY: true, Out: io.Discard}
+				if failure == "read" {
+					// A partial answer followed by an I/O error is not a decision.
+					opts.In = io.MultiReader(strings.NewReader(tc.answer), iotest.ErrReader(io.ErrClosedPipe))
+				} else {
+					opts.In = strings.NewReader(tc.answer + "\n")
+					opts.Out = failPrompt(tc.prompt)
+				}
+				if err := Run(opts); !errors.Is(err, io.ErrClosedPipe) {
+					t.Errorf("want terminal %s error, got %v", failure, err)
+				}
+				if b, err := os.ReadFile(path); err != nil || string(b) != tc.seed {
+					t.Errorf("decision file changed after %s failure: %v", failure, err)
+				}
+			})
+		}
+	}
+}
+
+func TestReviewReportsUnwritableSkipNotice(t *testing.T) {
+	for _, tc := range []struct{ kind, file, seed string }{
+		{KindFindings, session.FindingsFile, findingsFixture},
+		{KindTests, session.TestsFile, draftFixture},
+		{KindRefs, session.RefsFile, refFixture},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Run(Options{Dir: dir, Kind: tc.kind, Out: failPrompt("skipping")}); !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("%s: want an error writing the skip notice, got %v", tc.kind, err)
+		}
+	}
+}
+
+func TestReviewDistinguishesEOFAndReadFailure(t *testing.T) {
+	dir := writeSession(t)
+	var out bytes.Buffer
+	opts := Options{Dir: dir, In: iotest.ErrReader(io.ErrClosedPipe), Out: &out, IsTTY: true}
+	if err := Run(opts); !errors.Is(err, io.ErrClosedPipe) || strings.Contains(out.String(), "(end of input)") {
+		t.Errorf("read failure reported as EOF: %v, %q", err, out.String())
+	}
+	opts.In = strings.NewReader("c") // complete answer, normal EOF without a newline
+	if err := Run(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFindingsFile(t, dir); strings.Count(got, `"verdict":"confirmed"`) != 1 {
+		t.Error("final answer was dropped")
+	}
+}
+
+func TestReviewReportsSavedDecisionWhenConfirmationFails(t *testing.T) {
+	for _, tc := range []struct {
+		kind, file, seed, answer string
+		single                   Options
+	}{
+		{KindFindings, session.FindingsFile, findingsFixture, "c\nr\n", Options{Finding: "F-001", Verdict: "confirmed"}},
+		{KindTests, session.TestsFile, draftFixture, "a\n", Options{Test: "T-001", Decision: "accepted"}},
+		{KindRefs, session.RefsFile, refFixture, "a\n", Options{Ref: "R-001", Decision: "accepted"}},
+	} {
+		for _, mode := range []string{"single", "interactive"} {
+			t.Run(tc.kind+"/"+mode, func(t *testing.T) {
+				opts := tc.single
+				if mode == "interactive" {
+					opts = Options{IsTTY: true, In: strings.NewReader(tc.answer)}
+				}
+				opts.Dir, opts.Kind, opts.Out = t.TempDir(), tc.kind, failPrompt("recorded:")
+				path := filepath.Join(opts.Dir, tc.file)
+				if err := os.WriteFile(path, []byte(tc.seed), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := Run(opts); !errors.Is(err, io.ErrClosedPipe) || !strings.Contains(err.Error(), "recorded:") {
+					t.Errorf("want a confirmation failure identifying the saved decision, got %v", err)
+				}
+				b, err := os.ReadFile(path)
+				if err != nil || bytes.Count(b, []byte(`"kind":`)) != 1 {
+					t.Errorf("want one saved decision: %q, %v", b, err)
+				}
+			})
+		}
+	}
+}
 
 // TestRunDispatchesKindRefs: the third record family reaches the mapping
 // layer's decision path and appends its record to refs.jsonl, leaving both
@@ -1110,4 +1298,69 @@ func readFindingsFile(t *testing.T, dir string) string {
 		t.Fatalf("read: %v", err)
 	}
 	return string(b)
+}
+
+func TestGuidedReviewConfirmsTheFinalChoice(t *testing.T) {
+	dir := writeSession(t)
+	var out bytes.Buffer
+	// Help, an invalid key, reconsider a rejection, preview a duplicate and skip.
+	script := "?\nx\n2\nb\n1\ny\nd\nF-001\nyes\n\n"
+	if err := Run(Options{Dir: dir, In: strings.NewReader(script), Out: &out, IsTTY: true, Guided: true, Today: "2026-12-28"}); err != nil {
+		t.Fatal(err)
+	}
+	_, vs, err := analyze.LoadFindings(dir)
+	if err != nil || len(vs) != 2 || vs[0].Finding != "F-001" || vs[0].Verdict != "confirmed" || vs[1].Finding != "F-002" || vs[1].Of != "F-001" {
+		t.Fatalf("saved %+v (%v)\n%s", vs, err, out.String())
+	}
+	for _, word := range []string{"nothing happened", "Does the evidence support this finding?", "Confirm", "Choose a number", "Save F-001 as rejected?", "Save F-001 as confirmed?", "Save F-002 as duplicate of F-001?", "Back", "Skip"} {
+		if !strings.Contains(out.String(), word) {
+			t.Errorf("missing %q in\n%s", word, out.String())
+		}
+	}
+}
+
+func TestGuidedReviewNeverSavesByDefault(t *testing.T) {
+	for _, script := range []string{"c\n", "c\n\nq\n", "c\nno\nq\n", "q\n", "r\nq\n", "d\nF-001\ny\n", "d\nF-002\nb\nq\n", "c\n?\ninvalid\nq\n"} {
+		dir := writeSession(t)
+		if err := Run(Options{Dir: dir, In: strings.NewReader(script), Out: io.Discard, IsTTY: true, Guided: true}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, session.FindingsFile))
+		if err != nil || string(b) != findingsFixture {
+			t.Fatalf("unexpected write on %q: %v", script, err)
+		}
+	}
+}
+
+func TestGuidedReviewDelegatesWithoutImplicitSaves(t *testing.T) {
+	for _, tc := range []struct{ kind, file, seed string }{
+		{KindFindings, session.FindingsFile, findingsFixture},
+		{KindTests, session.TestsFile, draftFixture},
+		{KindRefs, session.RefsFile, refFixture},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, tc.file)
+			if err := os.WriteFile(path, []byte(tc.seed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, script := range []string{"?\n\n", "?\n1\n", "?\n1\nb\nq\n", "?\n1\ny", "?\n1\nyes"} {
+				var out bytes.Buffer
+				err := Run(Options{Dir: dir, Kind: tc.kind, IsTTY: true, Guided: true, In: strings.NewReader(script), Out: &out})
+				if err != nil || !strings.Contains(out.String(), "Choose a number or first letter.") {
+					t.Fatalf("missing guide for %q: %v %s", script, err, &out)
+				}
+				if b, err := os.ReadFile(path); err != nil || string(b) != tc.seed {
+					t.Fatalf("decision file after %q: %v %q", script, err, b)
+				}
+			}
+			err := Run(Options{Dir: dir, Kind: tc.kind, IsTTY: true, Guided: true, In: strings.NewReader("1\ny\n"), Out: failPrompt("y Save")})
+			if !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("failed confirmation: %v", err)
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != tc.seed {
+				t.Errorf("decision persisted after failed confirmation: %v %q", err, b)
+			}
+		})
+	}
 }

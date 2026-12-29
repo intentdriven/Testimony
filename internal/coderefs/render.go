@@ -3,6 +3,7 @@ package coderefs
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -39,11 +40,11 @@ func Render(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	findings, _, err := loadFindings(dir)
+	findings, _, err := analyze.LoadFindings(dir)
 	if err != nil {
 		return "", err
 	}
-	refs, decisions, err := loadRefs(dir)
+	refs, decisions, err := loadRefs(dir, man)
 	if err != nil {
 		return "", err
 	}
@@ -60,37 +61,37 @@ func Render(dir string) (string, error) {
 	// empty.
 	byFinding := map[string][]Ref{}
 	for _, r := range refs {
-		byFinding[session.SafeText(r.Finding)] = append(byFinding[session.SafeText(r.Finding)], r)
+		id := session.SafeText(r.Finding)
+		byFinding[id] = append(byFinding[id], r)
 	}
-	var ids []string
-	for id := range byFinding {
-		if findingByID(findings, id) != nil {
-			ids = append(ids, id)
+	var mapped []analyze.Finding
+	for _, f := range findings {
+		if _, ok := byFinding[session.SafeText(f.ID)]; ok {
+			mapped = append(mapped, f)
 		}
 	}
-	if len(ids) == 0 {
+	if len(mapped) == 0 {
 		return "", noMappedFindings(dir, refs, decisions)
 	}
-	sort.Strings(ids)
-
+	sort.Slice(mapped, func(i, j int) bool {
+		return session.SafeText(mapped[i].ID) < session.SafeText(mapped[j].ID)
+	})
 	var b strings.Builder
+	windows, descriptions := prepareIssueSteps(&b, entries, mapped)
 	fmt.Fprintf(&b, "# Issue drafts — %s\n\n", mdOrNone(man.Session))
 	fmt.Fprintf(&b, "Drafted from mapped findings in session %s (app %s, participant %s). %d of %d references accepted.\n\n",
 		codeOrNone(man.Session), codeOrNone(man.App), codeOrNone(man.Participant), countAccepted(refs, eff), len(refs))
 
-	for k, id := range ids {
-		f := *findingByID(findings, id)
-		group := byFinding[id]
+	for k, f := range mapped {
+		group := byFinding[session.SafeText(f.ID)]
 		sort.SliceStable(group, func(i, j int) bool { return group[i].ID < group[j].ID })
 
 		fmt.Fprintf(&b, "## %s — %s\n\n", mdInline(f.ID), title(f))
-		fmt.Fprintf(&b, "**Severity** %d · **Anchor** %s · **At** [%s]\n\n", f.Severity, anchorLine(f), clock(f.T))
-		fmt.Fprintf(&b, "> “%s”\n> — %s, [%s]\n\n", mdOrPlaceholder(f.Quote, "no quote"), mdOrNone(man.Participant), clock(f.T))
+		fmt.Fprintf(&b, "**Severity** %d · **Anchor** %s · **At** [%s]\n\n", f.Severity, anchorLine(f), session.Clock(f.T))
+		fmt.Fprintf(&b, "> “%s”\n> — %s, [%s]\n\n", mdOrPlaceholder(f.Quote, "no quote"), mdOrNone(man.Participant), session.Clock(f.T))
 
 		b.WriteString("### Steps to reproduce\n\n")
-		for n, s := range steps(drafttests.Window(entries, f, DefaultWindow), f) {
-			fmt.Fprintf(&b, "%d. %s\n", n+1, s)
-		}
+		writeSteps(&b, windows[k], descriptions)
 		b.WriteString("\n")
 
 		b.WriteString("### Suspected files\n\n")
@@ -106,11 +107,36 @@ func Render(dir string) (string, error) {
 		}
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "Session %s · finding %s · references %s\n", codeOrNone(man.Session), mdCode(f.ID), strings.Join(refIDs, ", "))
-		if k < len(ids)-1 {
+		if k < len(mapped)-1 {
 			b.WriteString("\n")
 		}
 	}
 	return b.String(), nil
+}
+
+func prepareIssueSteps(out *strings.Builder, entries []timeline.Entry, findings []analyze.Finding) ([][]timeline.Entry, map[*timeline.Entry]string) {
+	windows := drafttests.Windows(entries, findings, DefaultWindow)
+	for i, window := range windows {
+		windows[i] = stepPrefix(window, findings[i].T)
+	}
+	estimate, mayOverlap := drafttests.WindowEstimate(windows, 320, 24)
+	// Speech still contributes to the estimate but never prints as a step.
+	// Limit the initial reservation even when many findings cite it.
+	out.Grow(min(estimate, 256<<10))
+	if mayOverlap {
+		return windows, make(map[*timeline.Entry]string)
+	}
+	return windows, nil
+}
+
+// Windows are chronological. Exclude the aftermath before reserving space
+// without scanning every shared window twice. Keep simultaneous events.
+func stepPrefix(window []timeline.Entry, at float64) []timeline.Entry {
+	if len(window) == 0 || window[len(window)-1].T <= at {
+		return window
+	}
+	end := sort.Search(len(window), func(i int) bool { return window[i].T > at })
+	return window[:end:end]
 }
 
 func countAccepted(refs []Ref, eff map[string]Status) int {
@@ -150,11 +176,19 @@ func title(f analyze.Finding) string {
 	if clause == "" {
 		return mdInline(typ)
 	}
-	t := typ + ": " + clause
-	if r := []rune(t); len(r) > maxTitleRunes {
-		t = strings.TrimRightFunc(string(r[:maxTitleRunes-1]), unicode.IsSpace) + "…"
+	// Stop after the first extra rune. An exact fit needs no ellipsis.
+	var buf [maxTitleRunes]rune
+	n := 0
+	for _, part := range [...]string{typ, ": ", clause} {
+		for _, r := range part {
+			if n == len(buf) {
+				return mdInline(strings.TrimRightFunc(string(buf[:n-1]), unicode.IsSpace) + "…")
+			}
+			buf[n] = r
+			n++
+		}
 	}
-	return mdInline(t)
+	return mdInline(string(buf[:n]))
 }
 
 // anchorLine renders the finding's selector and route as code spans for the
@@ -177,32 +211,46 @@ func anchorLine(f analyze.Finding) string {
 	return strings.Join(parts, " on ")
 }
 
-// steps derives the reproduction steps from the finding's event window: one
+// writeSteps derives the reproduction steps from the finding's event window: one
 // orientation line from the first event's route, then one imperative line per
 // event at or before the finding's t, naming the selector where the event
 // carries one. Utterances are not steps; they are what the quote already
 // carries. A window with no such event yields a single line saying so, rather
 // than an empty list under a heading that promises steps.
-func steps(window []timeline.Entry, f analyze.Finding) []string {
-	var out []string
-	oriented := false
-	for _, e := range window {
-		if e.Src != "event" || e.T > f.T {
+func writeSteps(out *strings.Builder, window []timeline.Entry, descriptions map[*timeline.Entry]string) {
+	n := 0
+	write := func(step string) {
+		n++
+		out.WriteString(strconv.Itoa(n))
+		out.WriteString(". ")
+		out.WriteString(step)
+		out.WriteByte('\n')
+	}
+	for i := range window {
+		e := &window[i]
+		if e.Src != "event" {
 			continue
 		}
-		route := payloadString(e, "route")
-		if !oriented {
-			oriented = true
+		if n == 0 {
+			route := payloadString(*e, "route")
 			if !session.CodeRendersEmpty(route) {
-				out = append(out, "Open "+mdCode(route)+".")
+				write("Open " + mdCode(route) + ".")
 			}
 		}
-		out = append(out, describeEvent(e))
+		// Windows share entries, even without event IDs. Retain at most
+		// 1 MiB of short descriptions and never cache a large paste.
+		step, ok := descriptions[e]
+		if !ok {
+			step = describeEvent(*e)
+			if descriptions != nil && len(descriptions) < 1024 && len(step) <= 1024 {
+				descriptions[e] = step
+			}
+		}
+		write(step)
 	}
-	if len(out) == 0 {
-		return []string{"(no interaction event precedes the finding in its event window)"}
+	if n == 0 {
+		write("(no interaction event precedes the finding in its event window)")
 	}
-	return out
 }
 
 // describeEvent turns one interaction event into an imperative step. Every
@@ -211,7 +259,7 @@ func steps(window []timeline.Entry, f analyze.Finding) []string {
 func describeEvent(e timeline.Entry) string {
 	kind := strings.TrimSpace(session.SafeText(payloadString(e, "kind")))
 	selector := payloadString(e, "selector")
-	text := payloadString(e, "text")
+	text := e.DisplayText()
 	value := payloadString(e, "value")
 	target := ""
 	switch {

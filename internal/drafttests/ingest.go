@@ -1,8 +1,6 @@
 package drafttests
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/intentdriven/Testimony/internal/analyze"
 	"github.com/intentdriven/Testimony/internal/session"
 )
 
@@ -43,17 +42,17 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 	if err != nil {
 		return nil, err
 	}
-	findings, verdicts, err := loadFindings(dir)
+	findings, verdicts, err := analyze.LoadFindings(dir)
 	if err != nil {
 		return nil, err
 	}
-	confirmed := eligible(findings, verdicts)
+	confirmed, eff := analyze.ConfirmedFindings(findings, verdicts, nil)
 	// Refused before a byte of the answer is read: with no eligible finding there
 	// is nothing a draft could legally reference, so every draft in the answer
 	// would fail the same rule and the operator would read a wall of errors
 	// instead of the one fact that explains them.
 	if len(confirmed) == 0 {
-		return nil, noConfirmedFindings(dir, findings, verdicts)
+		return nil, noConfirmedFindings(dir, findings, eff)
 	}
 	sources := make(map[string]source, len(confirmed))
 	for _, f := range confirmed {
@@ -69,17 +68,7 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 		}
 	}
 
-	// The answer is untrusted model output (this is the validation boundary) and
-	// -ingest reads it from stdin or a file, so cap the read: a multi-gigabyte
-	// answer must not OOM the process before validation runs.
-	data, err := io.ReadAll(io.LimitReader(r, session.MaxAnswerBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > session.MaxAnswerBytes {
-		return nil, fmt.Errorf("answer exceeds %d bytes: refusing to ingest", session.MaxAnswerBytes)
-	}
-	raws, rubric, err := parseContainer(data)
+	raws, rubric, err := session.ReadAnswer(r, "tests", "test drafts")
 	if err != nil {
 		return nil, err
 	}
@@ -123,13 +112,14 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 		drafts[i] = p.draft
 		drafts[i].Status = "proposed"
 	}
-	errs = append(errs, oversizedDrafts(drafts, decoded)...)
+	records, sizeErrs := encodeDrafts(drafts, decoded)
+	errs = append(errs, sizeErrs...)
 
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 
-	if err := commitDrafts(dir, drafts); err != nil {
+	if err := commitDrafts(dir, records); err != nil {
 		return nil, err
 	}
 	return drafts, nil
@@ -140,22 +130,14 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 // analyze.commitFindings uses, so a concurrent `testimony review -kind tests`
 // appending a decision cannot slip between the probe and the rewrite and have
 // its record destroyed. The drafts were already held to both
-// session.MaxJSONLLine and session.MaxJSONLBytes by oversizedDrafts.
-func commitDrafts(dir string, drafts []Draft) error {
+// session.MaxJSONLLine and session.MaxJSONLBytes by encodeDrafts.
+func commitDrafts(dir string, records [][]byte) error {
 	path := filepath.Join(dir, session.TestsFile)
-	records := make([][]byte, 0, len(drafts))
-	for _, d := range drafts {
-		b, err := json.Marshal(d)
-		if err != nil {
-			return fmt.Errorf("write %s: %w", session.TestsFile, err)
-		}
-		records = append(records, b)
-	}
 	return session.CommitRecords(session.Commit{
 		Path:    path,
 		Records: records,
 		Guard: func(current io.Reader) error {
-			held, err := holdsDecisions(current, path)
+			held, err := session.HoldsRecordKind(current, path, "decision")
 			if err != nil {
 				return err
 			}
@@ -167,40 +149,7 @@ func commitDrafts(dir string, drafts []Draft) error {
 	})
 }
 
-// holdsDecisions reports whether the tests.jsonl open on r already contains any
-// decision record. It reads through the caller's descriptor — opened under the
-// no-follow guard and exclusively locked by session.CommitRecords — rather than
-// opening the path itself, so the probe and the write it gates observe the same
-// locked file. It scans for raw kind:"decision" lines rather than reusing Load,
-// whose decision slice is filtered to the closed enum: a hand-edited or shared
-// file whose only decision lines carry a foreign or typo'd value would otherwise
-// slip past the guard and have its human-decision records truncated by a
-// re-ingest — exactly the record the guard exists to protect.
-func holdsDecisions(r io.Reader, path string) (bool, error) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), session.MaxJSONLLine)
-	for sc.Scan() {
-		raw := sc.Bytes()
-		if len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var probe struct {
-			Kind string `json:"kind"`
-		}
-		if err := json.Unmarshal(raw, &probe); err != nil {
-			return false, fmt.Errorf("%s: %w", path, err)
-		}
-		if probe.Kind == "decision" {
-			return true, nil
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
-	}
-	return false, nil
-}
-
-// oversizedDrafts reports any draft whose tests.jsonl line — its JSON encoding
+// encodeDrafts reports any draft whose tests.jsonl line — its JSON encoding
 // plus the newline — would exceed session.MaxJSONLLine, the shared invariant
 // every reader scans to, and also refuses an answer whose drafts would together
 // exceed session.MaxJSONLBytes once written. maxSteps and maxTitle bound two
@@ -212,62 +161,13 @@ func holdsDecisions(r io.Reader, path string) (bool, error) {
 // draft's answer position for the same reason validate's do; a line already
 // flagged as over-long is excluded from the total so one oversized draft cannot
 // also trigger a redundant total-size error.
-func oversizedDrafts(drafts []Draft, decoded []positioned) []error {
-	var errs []error
-	var total int64
-	var counted int
-	for i, d := range drafts {
-		label := draftLabel(d, decoded[i].at)
-		line, err := json.Marshal(d)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: cannot encode as JSON: %w", label, err))
-			continue
-		}
-		lineLen := int64(len(line) + 1)
-		if lineLen > session.MaxJSONLLine {
-			errs = append(errs, fmt.Errorf("%s: encodes to %d bytes, exceeding the %d-byte %s line limit", label, lineLen, session.MaxJSONLLine, session.TestsFile))
-			continue
-		}
-		total += lineLen
-		counted++
-	}
-	if total > session.MaxJSONLBytes {
-		errs = append(errs, fmt.Errorf("test drafts encode to %d bytes across %d drafts, exceeding the %d-byte %s file limit ParseRecords enforces; refusing to write a file review and render could not read back", total, counted, session.MaxJSONLBytes, session.TestsFile))
-	}
-	return errs
-}
-
-// parseContainer accepts either a top-level object with a "tests" array (the
-// preferred container, optionally carrying a "rubric") or a bare array of
-// drafts. It returns the raw draft elements and the rubric string (empty for the
-// bare-array form).
-func parseContainer(data []byte) ([]json.RawMessage, string, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return nil, "", fmt.Errorf("empty answer: expected a JSON object or array of test drafts")
-	}
-	switch trimmed[0] {
-	case '[':
-		var arr []json.RawMessage
-		if err := json.Unmarshal(trimmed, &arr); err != nil {
-			return nil, "", fmt.Errorf("parse test drafts array: %w", err)
-		}
-		return arr, "", nil
-	case '{':
-		var doc struct {
-			Rubric string            `json:"rubric"`
-			Tests  []json.RawMessage `json:"tests"`
-		}
-		if err := json.Unmarshal(trimmed, &doc); err != nil {
-			return nil, "", fmt.Errorf("parse answer: %w", err)
-		}
-		if doc.Tests == nil {
-			return nil, "", fmt.Errorf("answer object has no \"tests\" array")
-		}
-		return doc.Tests, doc.Rubric, nil
-	default:
-		return nil, "", fmt.Errorf("expected a JSON object or array of test drafts")
-	}
+func encodeDrafts(drafts []Draft, decoded []positioned) ([][]byte, []error) {
+	return session.EncodeRecords(session.TestsFile, drafts,
+		func(i int) string { return draftLabel(drafts[i], decoded[i].at) },
+		func(total int64, counted int) error {
+			return fmt.Errorf("test drafts encode to %d bytes across %d drafts, exceeding the %d-byte %s file limit ParseRecords enforces; refusing to write a file review and render could not read back", total, counted, session.MaxJSONLBytes, session.TestsFile)
+		},
+	)
 }
 
 // rawDraft is how one element of the untrusted answer is decoded before it is
@@ -297,9 +197,7 @@ type rawDraft struct {
 // indistinguishable from a stated 0 (see rawDraft).
 func decodeDraft(raw json.RawMessage) (Draft, error) {
 	var rd rawDraft
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rd); err != nil {
+	if err := session.DecodeAnswerRecord(raw, &rd); err != nil {
 		return Draft{}, err
 	}
 	if rd.Severity == nil {

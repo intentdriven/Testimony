@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -17,121 +16,113 @@ import (
 	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
-// maxClockSeconds bounds a value clock will format. A real session stamp is
-// minutes to hours; 1e9 seconds (~31 years) is far past any genuine one while
-// staying well inside int64 so the float64→int conversion below can never go
-// out of range. timeline.jsonl and findings.jsonl are attacker-authorable and
-// reach clock without passing timeline.checkedUtterances, so this sink must
-// defend itself rather than trust its input.
-const maxClockSeconds = 1e9
+// DefaultWindow is the speech-to-event join window in seconds.
+const DefaultWindow = 2.5
 
 // Render reads manifest + timeline from dir and returns the Markdown report.
 // window is the utterance↔event join window in seconds.
 func Render(dir string, window float64) (string, error) {
+	md, _, err := render(dir, window, false)
+	return md, err
+}
+
+// RenderExport also covers recordings saved before the first merge. A
+// damaged timeline is still an error, never a reason to omit evidence.
+// The recordingOnly result describes the exact document that was rendered.
+func RenderExport(dir string) (md string, recordingOnly bool, err error) {
+	return render(dir, DefaultWindow, true)
+}
+
+func render(dir string, window float64, allowRecording bool) (string, bool, error) {
 	man, err := session.LoadManifest(dir)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	entries, err := timeline.ReadEntries(filepath.Join(dir, session.TimelineFile))
-	if err != nil {
-		return "", fmt.Errorf("read timeline (run `testimony merge` first?): %w", err)
+	rows, err := readTimeline(dir)
+	recordingOnly := allowRecording && errors.Is(err, fs.ErrNotExist) && session.HasRecording(dir)
+	if err != nil && !recordingOnly {
+		return "", false, err
 	}
-	// Refuse an entry this renderer cannot place. The src switch below buckets
-	// into speech and events with no default, so an unknown src (reachable only
-	// from a hand-edited or exchanged timeline) previously vanished from the
-	// rendered timeline while end() still counted its time into the Duration
-	// header — the report asserted a session span its own timeline never
-	// reached, and the entry's id stayed citable by findings. Checked before
-	// the sort so the named entry ordinal reflects the file's record order.
-	if err := timeline.CheckSrc(entries); err != nil {
-		return "", err
-	}
-	// Order the record by time rather than trusting the file's line order. The
-	// timeline this reads is not necessarily the one merge wrote: a hand-edited or
-	// exchanged timeline.jsonl reaches Render directly — the same assumption the
-	// join step below already refuses to make about ids — and an out-of-order one
-	// rendered [00:50] above [00:10], so report.md, which is read as the
-	// chronological record of the session, silently misstated when things happened.
-	// The standalone-event flush below also walks events forward on the assumption
-	// they ascend. sort.SliceStable with the same less function timeline.Merge uses
-	// keeps the two orderings identical, so a merge-produced timeline is unchanged.
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].T < entries[j].T })
-
-	var speech, events []timeline.Entry
-	for _, e := range entries {
-		switch e.Src {
-		case "speech":
-			speech = append(speech, e)
-		case "event":
-			events = append(events, e)
-		}
-	}
-
-	// Attach each event to the first utterance whose window contains it. Both the
-	// buckets and the used[] dedup key on POSITION, never on ID: timeline.Merge
-	// copies a transcript's id and never validates it, and report reads
-	// timeline.jsonl directly — an exchanged or hand-edited one bypasses merge's
-	// ev-%03d synthesis entirely — so several utterances or several events can share
-	// one id. An ID-keyed utterance bucket collapses same-id utterances into one, and
-	// an ID-keyed event lookup (the pre-fix inner `for e := range events { if e.ID ==
-	// id }`) attaches EVERY event sharing a matched id — including ones outside the
-	// window — to that utterance, then the id-keyed standalone dedup hides them.
-	// report.md is the human evidence artefact, so both fabricate the record of what
-	// the participant was doing while they spoke. Indexing by position on both sides
-	// removes the dependence on ID uniqueness; the window test is inlined here (it is
-	// timeline.EventsNear's body) so events is scanned by index rather than by id.
-	attached := make([][]timeline.Entry, len(speech)) // utterance index → events
-	usedEvent := make([]bool, len(events))            // event index → already attached
-	for i, u := range speech {
-		lo := u.T - window
-		hi := timeline.SpeechEnd(u) + window
-		for j, e := range events {
-			if usedEvent[j] {
-				continue
-			}
-			if e.T >= lo && e.T <= hi {
-				usedEvent[j] = true
-				attached[i] = append(attached[i], e)
-			}
-		}
-	}
-
+	events := rows.events
 	var b strings.Builder
+	b.Grow(min(rows.estimatedBytes+512, session.MaxJSONLBytes))
 	fmt.Fprintf(&b, "# Session report — %s\n\n", mdOrDash(man.Session))
-	fmt.Fprintf(&b, "**App:** %s · **Participant:** %s · **Duration:** %s · **Utterances:** %d · **Events:** %d\n\n",
-		mdOrDash(man.App), mdOrDash(man.Participant), clock(end(entries)), len(speech), len(events))
+	fmt.Fprintf(&b, "**App:** %s · **Participant:** %s", mdOrDash(man.App), mdOrDash(man.Participant))
+	if !recordingOnly {
+		fmt.Fprintf(&b, " · **Duration:** %s · **Utterances:** %d · **Events:** %d", session.Clock(rows.end), len(rows.speech), len(events))
+	}
+	b.WriteString("\n\n")
 	// Presence is decided per task on its rendered form, not raw emptiness
-	// (the findingAnchor/eventLine pattern): a manifest's tasks are
+	// (the findingAnchor/writeEventLine pattern): a manifest's tasks are
 	// operator-supplied and unvalidated by session.SaveManifest, so a
 	// whitespace-only or invisible-only-Unicode entry must not render as a
 	// bare "; " separator with nothing either side.
 	var tasks []string
 	for _, task := range man.Tasks {
-		if inlineRendersEmpty(task) {
-			continue
+		if rendered := inlineOr(task, ""); rendered != "" {
+			tasks = append(tasks, rendered)
 		}
-		tasks = append(tasks, mdInline(task))
 	}
 	if len(tasks) > 0 {
 		fmt.Fprintf(&b, "**Tasks:** %s\n\n", strings.Join(tasks, "; "))
 	}
+	// Keep these links relative so they also work in an extracted ZIP.
+	var sources []string
+	for _, source := range []struct{ name, label string }{
+		{session.TranscriptFile, "Transcript"},
+		{session.AudioFile, "Audio"},
+		{session.ScreenFile, "Screen recording"},
+		{session.ScreenWebMFile, "Screen recording"},
+	} {
+		if session.HasFile(dir, source.name) {
+			sources = append(sources, "["+source.label+"]("+source.name+")")
+		}
+	}
+	if len(sources) != 0 {
+		fmt.Fprintf(&b, "**Session files:** %s\n\n", strings.Join(sources, " · "))
+	}
 	b.WriteString("## Timeline\n\n")
+	if recordingOnly {
+		b.WriteString("_Timeline unavailable. This recording has no saved timeline._\n")
+		return b.String(), true, nil
+	}
 
+	usedEvent := make([]bool, len(events))
 	ei := 0 // index into events, for standalone (unattached) ones
 	flushStandaloneBefore := func(t float64) {
-		for ei < len(events) && events[ei].T < t {
+		for ei < len(events) && events[ei].at < t {
 			if !usedEvent[ei] {
-				fmt.Fprintf(&b, "- [%s] %s\n", clock(events[ei].T), eventLine(events[ei]))
+				writeEventLine(&b, events[ei])
 			}
 			ei++
 		}
 	}
 
-	for i, u := range speech {
-		flushStandaloneBefore(u.T)
-		fmt.Fprintf(&b, "\n**[%s] %s:** “%s”\n", clock(u.T), speaker(u), text(u))
-		for _, e := range attached[i] {
-			fmt.Fprintf(&b, "  - [%s] %s\n", clock(e.T), eventLine(e))
+	// Both streams are sorted, so the lower bound never moves backwards.
+	// Mark this span before flushing earlier standalone events: an event
+	// just before speech can belong to it. First matching utterance wins.
+	next := 0
+	for _, u := range rows.speech {
+		lo, hi := timeline.WindowBounds(u.at, u.end, window)
+		for next < len(events) && events[next].at < lo {
+			next++
+		}
+		start := next
+		for next < len(events) && events[next].at <= hi {
+			usedEvent[next] = true
+			next++
+		}
+		flushStandaloneBefore(u.at)
+		b.WriteString("\n**[")
+		b.WriteString(session.Clock(u.at))
+		b.WriteString("] ")
+		b.WriteString(u.speaker)
+		b.WriteString(":** “")
+		b.WriteString(u.text)
+		b.WriteString("”\n")
+		for _, e := range events[start:next] {
+			b.WriteString("  ")
+			writeEventLine(&b, e)
 		}
 	}
 	// Flush every remaining standalone event. The sentinel is +Inf, not a finite
@@ -143,7 +134,7 @@ func Render(dir string, window float64) (string, error) {
 
 	b.WriteString("\n## Findings\n\n")
 	renderFindings(&b, dir)
-	return b.String(), nil
+	return b.String(), false, nil
 }
 
 // renderFindings appends the Findings section: the provenance line, then the
@@ -192,28 +183,17 @@ func renderFindings(b *strings.Builder, dir string) {
 			continue
 		}
 		for _, f := range group {
-			// type and quote are decided on the rendered form too
-			// (mdOrDash/inlineRendersEmpty): analyze.Load validates neither, so a
-			// hand-edited or exchanged findings.jsonl reaches this sink directly,
-			// the same threat model every other field on this line already
-			// defends against.
-			quote := f.Quote
-			if inlineRendersEmpty(quote) {
-				quote = "no quote"
-			} else {
-				quote = mdInline(quote)
-			}
+			// The type and quote may be blank even after a successful load.
+			quote := inlineOr(f.Quote, "no quote")
 			fmt.Fprintf(b, "- **%s** %s · severity %d · [%s] — “%s” — %s",
-				mdInline(f.ID), mdOrDash(f.Type), f.Severity, clock(f.T), quote, findingAnchor(f))
-			// Presence is decided on the rendered form, not the raw one
-			// (inlineRendersEmpty): an at/of that is non-empty raw but renders
-			// to nothing or to whitespace only must be treated as absent
-			// rather than render a blank or dangling verdict suffix.
-			if st := eff[f.ID]; !inlineRendersEmpty(st.At) {
-				if !inlineRendersEmpty(st.Of) {
-					fmt.Fprintf(b, " · %s of %s (%s)", mdInline(st.Value), mdInline(st.Of), mdInline(st.At))
+				mdInline(f.ID), mdOrDash(f.Type), f.Severity, session.Clock(f.T), quote, findingAnchor(f))
+			// Omit invisible fields and the punctuation that goes with them.
+			st := eff[f.ID]
+			if at := inlineOr(st.At, ""); at != "" {
+				if of := inlineOr(st.Of, ""); of != "" {
+					fmt.Fprintf(b, " · %s of %s (%s)", mdInline(st.Value), of, at)
 				} else {
-					fmt.Fprintf(b, " · %s (%s)", mdInline(st.Value), mdInline(st.At))
+					fmt.Fprintf(b, " · %s (%s)", mdInline(st.Value), at)
 				}
 			}
 			b.WriteString("\n")
@@ -268,8 +248,8 @@ func renderProvenance(b *strings.Builder, p *analyze.Provenance) {
 	// The date clause is dropped entirely when it renders to nothing, rather than
 	// printed blank — the same rule the verdict suffix above follows for its own
 	// at/of fields.
-	if !inlineRendersEmpty(p.At) {
-		fmt.Fprintf(b, " · ingested %s", mdInline(p.At))
+	if at := inlineOr(p.At, ""); at != "" {
+		fmt.Fprintf(b, " · ingested %s", at)
 	}
 	b.WriteString("._\n\n")
 }
@@ -291,8 +271,8 @@ func findingAnchor(f analyze.Finding) string {
 		if !session.CodeRendersEmpty(f.UI.Selector) {
 			parts = append(parts, mdCode(f.UI.Selector))
 		}
-		if !inlineRendersEmpty(f.UI.Route) {
-			parts = append(parts, mdInline(f.UI.Route))
+		if route := inlineOr(f.UI.Route, ""); route != "" {
+			parts = append(parts, route)
 		}
 		if len(parts) > 0 {
 			return strings.Join(parts, " ")
@@ -310,58 +290,64 @@ func findingAnchor(f analyze.Finding) string {
 	return "evidence " + mdInline(strings.Join(ids, ", "))
 }
 
-func end(entries []timeline.Entry) float64 {
-	var max float64
-	for i, e := range entries {
-		t := e.T
-		if e.Src == "speech" {
-			t = timeline.SpeechEnd(e)
-		}
-		// Seed the maximum from the first entry, exactly as analyze.indexTimeline
-		// seeds idx.end, rather than growing it from the zero value: a session whose
-		// recording predates the manifest t0 has every entry at a negative
-		// session-relative time, and a zero-seeded maximum would report that
-		// session's span as 00:00 instead of where it truly ends.
-		if i == 0 || t > max {
-			max = t
-		}
-	}
-	return max
+type speechLine struct {
+	at, end       float64
+	speaker, text string
 }
 
-// clock renders a session-relative time as a signed MM:SS stamp. Negative times
-// are legitimate and deliberately supported — an external recording whose
-// creation_time predates the manifest t0 yields a negative offset, so
-// transcript, timeline and findings can all carry pre-t0 anchors — and the
-// earlier clamp to zero made every one of them print as [00:00], so report.md
-// silently misstated when they happened. The sign is split off before the
-// arithmetic because %02d over a negative integer division renders garbage such
-// as "-1:-30".
-func clock(sec float64) string {
-	// Defend the float64→int conversion below. A non-finite or astronomically
-	// large sec — reachable from a hand-authored timeline.jsonl or findings.jsonl,
-	// which bypass timeline.checkedUtterances — makes int(sec+0.5) an out-of-range
-	// conversion the Go spec leaves implementation-defined: on arm64 it saturates
-	// to MaxInt64 and prints a nonsensical duration like "153722867280912930:07";
-	// on amd64 it wraps negative, defeating the sign handling below. Such a value
-	// is not a time, so render a visibly-broken placeholder rather than fabricate a
-	// precise-looking wrong stamp in the human evidence artefact.
-	if math.IsNaN(sec) || math.Abs(sec) > maxClockSeconds {
-		return "--:--"
+type eventLine struct {
+	at                                 float64
+	kind, selector, text, value, route string
+}
+
+type reportTimeline struct {
+	speech         []*speechLine
+	events         []*eventLine
+	end            float64
+	estimatedBytes int
+}
+
+// Reports join speech and events by position. Keep just the fields they
+// display, without retaining word alignments, IDs or arbitrary payloads.
+func readTimeline(dir string) (reportTimeline, error) {
+	var rows reportTimeline
+	var previous float64
+	ordered := true
+	err := timeline.ScanEntries(dir, func(e timeline.Entry, n int) {
+		if n > 1 && e.T < previous {
+			ordered = false
+		}
+		previous = e.T
+		end := e.T
+		rows.estimatedBytes += 32
+		if e.Src == "speech" {
+			end = timeline.SpeechEnd(e)
+			u := &speechLine{e.T, end, speaker(e), text(e)}
+			rows.speech = append(rows.speech, u)
+			rows.estimatedBytes += len(u.speaker) + len(u.text)
+		} else {
+			line := &eventLine{at: e.T}
+			line.kind, _ = e.Payload["kind"].(string)
+			line.selector, _ = e.Payload["selector"].(string)
+			line.text = e.DisplayText()
+			line.value, _ = e.Payload["value"].(string)
+			line.route, _ = e.Payload["route"].(string)
+			rows.events = append(rows.events, line)
+			rows.estimatedBytes += len(line.kind) + len(line.selector) + len(line.text) + len(line.value) + len(line.route)
+		}
+		// A timeline may have only negative timestamps.
+		if n == 1 || end > rows.end {
+			rows.end = end
+		}
+	})
+	if err != nil {
+		return reportTimeline{}, err
 	}
-	neg := sec < 0
-	if neg {
-		sec = -sec
+	if !ordered {
+		sort.SliceStable(rows.speech, func(i, j int) bool { return rows.speech[i].at < rows.speech[j].at })
+		sort.SliceStable(rows.events, func(i, j int) bool { return rows.events[i].at < rows.events[j].at })
 	}
-	s := int(sec + 0.5)
-	sign := ""
-	// The sign is taken from the rounded value, not the raw one, so a time a
-	// fraction of a second before t0 prints as 00:00 rather than the nonsense
-	// "-00:00".
-	if neg && s > 0 {
-		sign = "-"
-	}
-	return fmt.Sprintf("%s%02d:%02d", sign, s/60, s%60)
+	return rows, nil
 }
 
 // mdInline neutralises the inline Markdown an attacker-authored string could
@@ -398,87 +384,61 @@ func inlineRendersEmpty(s string) bool {
 	return strings.TrimSpace(session.SafeText(s)) == ""
 }
 
-// Presence is decided on the rendered form, not the raw one
-// (inlineRendersEmpty): a speaker that is non-empty raw but renders to
-// nothing or to whitespace only (invisible-only Unicode, or literal
-// whitespace) must fall through to the "P?" placeholder rather than render
-// a blank speaker label with no fallback.
+// inlineOr checks visibility on the escaped text so each field is rendered
+// only once. Escaping Markdown never adds content to whitespace alone.
+func inlineOr(s, fallback string) string {
+	rendered := mdInline(s)
+	if strings.TrimSpace(rendered) == "" {
+		return fallback
+	}
+	return rendered
+}
+
 func speaker(u timeline.Entry) string {
-	if s, ok := u.Payload["speaker"].(string); ok && !inlineRendersEmpty(s) {
-		return mdInline(s)
-	}
-	return "P?"
+	s, _ := u.Payload["speaker"].(string)
+	return inlineOr(s, "P?")
 }
 
-// Presence is decided on the rendered form, not the raw one
-// (inlineRendersEmpty), matching speaker above: timeline.checkedUtterances
-// never validates Text, so a hand-edited or exchanged timeline.jsonl — or a
-// transcript segment that is non-empty raw but invisible-only Unicode, which
-// transcribe's own whitespace-only drop does not catch — must fall through
-// to a placeholder rather than render a blank quotation attributed to a real
-// speaker and timestamp.
 func text(u timeline.Entry) string {
-	if s, ok := u.Payload["text"].(string); ok && !inlineRendersEmpty(s) {
-		return mdInline(s)
-	}
-	return "no words"
+	s, _ := u.Payload["text"].(string)
+	return inlineOr(s, "no words")
 }
 
-// eventLine renders one event. Every payload string is untrusted — an event's
+// writeEventLine renders one event. Every payload string is untrusted — an event's
 // kind/selector/route/text/value come from the unauthenticated capture endpoint
 // (or an attacker-authored timeline in a downloaded session) — so each is routed
 // through mdInline (plain sinks) or mdCode (the selector code span). Both apply
 // session.SafeText, stripping the control bytes that forge report structure or
 // inject ANSI, and additionally neutralise the inline Markdown (an image beacon,
 // an active link) that SafeText alone leaves intact.
-func eventLine(e timeline.Entry) string {
-	raw := func(k string) string {
-		if s, ok := e.Payload[k].(string); ok {
-			return s
-		}
-		return ""
+func writeEventLine(b *strings.Builder, e *eventLine) {
+	b.WriteString("- [")
+	b.WriteString(session.Clock(e.at))
+	b.WriteString("] ")
+	b.WriteString(mdOrDash(e.kind))
+	if sel := e.selector; !session.CodeRendersEmpty(sel) {
+		b.WriteByte(' ')
+		b.WriteString(mdCode(sel))
 	}
-	// kind is decided on its rendered form too, like every field below it
-	// (inlineRendersEmpty): timeline.checkInteraction only requires the raw
-	// bytes be non-empty, so an interaction whose kind is invisible-only
-	// Unicode passes validation and must not render as a silent gap where
-	// the event name belongs.
-	parts := []string{mdOrDash(raw("kind"))}
-	// Every field below is decided on its rendered form, not its raw one
-	// (codeRendersEmpty/inlineRendersEmpty): a field that is non-empty raw but
-	// renders to nothing or to whitespace only (invisible-only Unicode,
-	// backticks alone in a code span, or literal whitespace) must be omitted
-	// rather than appended as an empty or blank fragment.
-	if sel := raw("selector"); !session.CodeRendersEmpty(sel) {
-		parts = append(parts, mdCode(sel))
+	if t := inlineOr(e.text, ""); t != "" {
+		b.WriteString(` "`)
+		b.WriteString(t)
+		b.WriteByte('"')
 	}
-	if t := raw("text"); !inlineRendersEmpty(t) {
-		parts = append(parts, `"`+mdInline(t)+`"`)
+	if v := inlineOr(e.value, ""); v != "" {
+		b.WriteString(` value="`)
+		b.WriteString(v)
+		b.WriteByte('"')
 	}
-	if v := raw("value"); !inlineRendersEmpty(v) {
-		parts = append(parts, `value="`+mdInline(v)+`"`)
+	if r := inlineOr(e.route, ""); r != "" {
+		b.WriteString(" (")
+		b.WriteString(r)
+		b.WriteByte(')')
 	}
-	if r := raw("route"); !inlineRendersEmpty(r) {
-		parts = append(parts, "("+mdInline(r)+")")
-	}
-	return orDash(strings.Join(parts, " "))
+	b.WriteByte('\n')
 }
 
-func orDash(s string) string {
-	if s == "" {
-		return "—"
-	}
-	return s
-}
-
-// mdOrDash renders s inline, falling back to "—" when it is empty or renders
-// to nothing (inlineRendersEmpty): manifest fields like App/Participant are
-// operator-supplied and unvalidated by session.SaveManifest, so a
-// whitespace-only or invisible-only value must not reach mdInline and reduce
-// to a blank field with the dash placeholder skipped.
+// mdOrDash uses the dash placeholder for empty or invisible fields.
 func mdOrDash(s string) string {
-	if inlineRendersEmpty(s) {
-		return "—"
-	}
-	return mdInline(s)
+	return inlineOr(s, "—")
 }

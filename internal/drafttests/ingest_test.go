@@ -207,7 +207,7 @@ func TestIngestRefusesWithNoConfirmedFindings(t *testing.T) {
 	if !errors.Is(err, ErrNoConfirmedFindings) {
 		t.Fatalf("got %v, want ErrNoConfirmedFindings", err)
 	}
-	want := "no confirmed findings to draft tests from (1 findings: 0 confirmed, 1 unverified, 0 duplicate, 0 rejected); confirm one with `testimony review -session " + dir + "` first"
+	want := "no confirmed findings to draft tests from (1 findings: 0 confirmed, 1 unverified, 0 duplicate, 0 rejected); confirm one with `testimony review -session " + session.ShellPath(dir) + "` first"
 	if err.Error() != want {
 		t.Fatalf("refusal message:\n got %q\nwant %q", err.Error(), want)
 	}
@@ -355,7 +355,7 @@ func TestOversizedDraftsRejectsOversizedTotal(t *testing.T) {
 		drafts = append(drafts, d)
 		decoded = append(decoded, positioned{draft: d, at: i})
 	}
-	errs := oversizedDrafts(drafts, decoded)
+	_, errs := encodeDrafts(drafts, decoded)
 	joined := errors.Join(errs...)
 	if joined == nil || !strings.Contains(joined.Error(), "file limit") {
 		t.Fatalf("expected a total-size refusal naming the file limit, got %v", joined)
@@ -368,8 +368,8 @@ func TestOversizedDraftsRejectsOversizedTotal(t *testing.T) {
 }
 
 // TestIngestRejectsOversizedDraftsTotal is the same regression reached through
-// the public API at a fraction of session.MaxAnswerBytes: commitDrafts and
-// oversizedDrafts both encode with Go's default HTML-escaping encoder, so a run
+// the public API at a fraction of session.MaxAnswerBytes: encodeDrafts
+// uses Go's default HTML-escaping encoder, so a run
 // of '<' inflates roughly sixfold between the answer and the line that would be
 // written — the read-side answer cap therefore cannot be relied on to keep this
 // path from executing.

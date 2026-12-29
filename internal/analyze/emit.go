@@ -9,6 +9,10 @@ import (
 	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
+// ModeDescription explains the optional mode consistently in all requests.
+const ModeDescription = "`mode` is the capture mode. It defaults to `A` (the application under test). " +
+	"`B` means a reference capture of a third-party application."
+
 // outputExample is the worked output-shape example embedded in the request. It
 // is illustrative text, not validated data.
 const outputExample = `{"rubric":"testimony-analysis/v1","findings":[
@@ -60,7 +64,7 @@ func EmitRequest(dir string) (string, error) {
 		"`ui` when an on-screen referent is clear.\n\n")
 	b.WriteString("**Pass 2 — session synthesis.** Deduplicate candidates that describe the same " +
 		"underlying issue (keep one, cite the strongest evidence), assign the final `severity`, " +
-		"note cross-task patterns, and attribute each finding to a task from the task list.\n\n")
+		"and use the task list, when present, to spot patterns across tasks. The answer has no `task` field.\n\n")
 
 	b.WriteString("## Rubric\n\n")
 	b.WriteString("`type` is one of:\n\n")
@@ -74,7 +78,9 @@ func EmitRequest(dir string) (string, error) {
 	b.WriteString("For a `preference` or `idea`, the same integer expresses strength or priority rather than defect gravity.\n\n")
 	b.WriteString("Hard constraints (each is enforced when your answer is ingested):\n\n")
 	b.WriteString("- `quote` must be copied **verbatim** from the `text` of one of that finding's cited evidence utterances — byte for byte, one spoken moment, no paraphrase and no joining across utterances.\n")
-	b.WriteString("- `evidence` ids must be real timeline ids, and at least one must be a spoken `utt-*` utterance.\n")
+	b.WriteString("- Give each finding a unique `F-NNN` id with three digits. Use the fields in the example with no extra fields.\n")
+	b.WriteString("- " + ModeDescription + "\n")
+	fmt.Fprintf(&b, "- `evidence` lists at most %d ids from the timeline. Include at least one spoken `utt-*` utterance.\n", maxEvidence)
 	b.WriteString("- `ui.selector` and `ui.route`, when present, must each come from an event in the timeline.\n")
 	b.WriteString("- `t` is the moment of the finding, within the session; set it to the cited utterance's start time.\n")
 	b.WriteString("- When the referent is verbal-only and ambiguous (\"this thing here\"), still cite the utterance, and set `ui` only if an event names the element (keyframe extraction is a later capability).\n\n")
@@ -106,8 +112,7 @@ func EmitRequest(dir string) (string, error) {
 	// tasks are operator-supplied and unvalidated by session.SaveManifest,
 	// so a whitespace-only or invisible-only-Unicode entry must not survive
 	// SafeText's Cf stripping and print as a blank numbered item — a
-	// content-less referent for the model's "attribute each finding to a
-	// task" instruction, and a task list that disagrees with report.md's.
+	// blank task would disagree with the task list in report.md.
 	var tasks []string
 	for _, t := range man.Tasks {
 		if rendered := session.SafeInline(t); strings.TrimSpace(rendered) != "" {
@@ -128,8 +133,8 @@ func EmitRequest(dir string) (string, error) {
 	b.WriteString("Each line is one timeline entry (`utt-*` speech, `ev-*` event) on the session clock:\n\n")
 	b.WriteString("```jsonl\n")
 	for _, ch := range chunk(entries, man) {
-		for _, e := range ch {
-			line, err := json.Marshal(e)
+		for i := range ch {
+			line, err := json.Marshal(ch[i].ForDisplay())
 			if err != nil {
 				return "", err
 			}
@@ -141,7 +146,8 @@ func EmitRequest(dir string) (string, error) {
 
 	b.WriteString("## Answer\n\n")
 	fmt.Fprintf(&b, "Answer with a single JSON document: `{\"rubric\":\"%s\",\"findings\":[ … ]}`. "+
-		"A bare top-level array of findings is also accepted. Output JSON only, no prose.\n\n", RubricVersion)
+		"A bare top-level array of findings is also accepted. If the evidence supports no findings, "+
+		"return an empty list for the human reviewer. Ingest requires at least one finding. Output JSON only, no prose.\n\n", RubricVersion)
 	b.WriteString("```json\n")
 	b.WriteString(outputExample)
 	b.WriteString("\n```\n")
