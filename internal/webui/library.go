@@ -129,6 +129,29 @@ type findingState struct {
 	Revision string    `json:"revision"`
 }
 
+// Leave word timings and custom metadata in the saved evidence. A window
+// always comes from the server's time bounds, never the supplied payload.
+func filterPlayerFields(e *timeline.Entry) {
+	if e.Payload == nil {
+		e.Payload = map[string]any{}
+		return
+	}
+	for key, value := range e.Payload {
+		switch value.(type) {
+		case string:
+			if key == "text" || (e.Src == "speech" && key == "speaker") ||
+				(e.Src == "event" && (key == "kind" || key == "route" || key == "selector" || key == "value")) {
+				continue
+			}
+		case float64:
+			if e.Src == "speech" && key == "t1" {
+				continue
+			}
+		}
+		delete(e.Payload, key)
+	}
+}
+
 func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
 	if r.Context().Err() != nil {
 		return
@@ -159,18 +182,13 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 			// Match the visible IDs and speech used to validate quotes.
 			e := &entries[i]
 			e.ID = session.SafeText(e.ID)
-			if e.Payload == nil {
-				e.Payload = map[string]any{}
-			}
+			filterPlayerFields(e)
 			if e.Src == "speech" {
 				// Use the exact inclusive report bounds without duplicating
 				// event payloads for every overlapping utterance.
 				lo, hi := timeline.WindowBounds(e.T, timeline.SpeechEnd(*e), report.DefaultWindow)
 				e.Payload["window"] = [2]float64{lo, hi}
 				hasSpeech = true
-				// The player uses utterance spans. Leave word alignments in
-				// the saved timeline and the separate analysis request.
-				delete(e.Payload, "words")
 				if text, ok := e.Payload["text"].(string); ok {
 					if visible := session.SafeText(text); visible != text {
 						e.Payload["text"] = visible
