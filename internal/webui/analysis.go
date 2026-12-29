@@ -33,7 +33,7 @@ func (l *library) analysis(w http.ResponseWriter, r *http.Request, dir string, m
 		http.Error(w, "Cannot prepare an analysis request. Check the timeline.", 422)
 		return
 	}
-	sendDocument(w, "text/plain", "analysis-request.md", request)
+	sendDocument(w, r, "text/plain", "analysis-request.md", request)
 }
 
 func (l *library) ingest(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {

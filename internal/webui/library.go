@@ -247,7 +247,7 @@ func (l *library) export(w http.ResponseWriter, r *http.Request, dir string, m s
 		exportError(w, http.StatusConflict)
 		return
 	}
-	sendDocument(w, "text/markdown", exportBase(dir, m)+"-report.md", md)
+	sendDocument(w, r, "text/markdown", exportBase(dir, m)+"-report.md", md)
 }
 
 type reviewDecision struct{ Revision, Finding, Verdict string }

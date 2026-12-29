@@ -176,10 +176,13 @@ func NewHandler(opts Options, host string) (*Handler, error) {
 
 // Downloads are already rendered. Supply the byte count up front to
 // avoid framing the response in chunks or copying the whole document.
-func sendDocument(w http.ResponseWriter, mediaType, name, text string) {
+func sendDocument(w http.ResponseWriter, r *http.Request, mediaType, name, text string) {
 	w.Header().Set("Content-Type", mediaType+"; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Content-Length", strconv.Itoa(len(text)))
+	if r.Method == http.MethodHead {
+		return
+	}
 	// CopyN allows the HTTP writer to pull bounded blocks even when
 	// the reader implements WriterTo with a single large string write.
 	io.CopyN(w, strings.NewReader(text), int64(len(text)))
