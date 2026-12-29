@@ -14,7 +14,7 @@ func TestUILaunchBanner(t *testing.T) {
 	const address = "http://local.test:41234"
 	const root = "Alice's sessions/\x1b[2K\ntrial"
 	const plainRoot = "Alice's sessions/[2Ktrial"
-	const plain = "\n  Local    " + address + "\n  Library  " + plainRoot + "\n\n  Press Ctrl+C to stop.\n"
+	const plain = "\n  Private  " + address + "\n  Library  " + plainRoot + "\n\n  Press Ctrl+C to stop.\n"
 	const title = faderTop + "testimony open" + faderBottom
 	for _, tc := range []struct {
 		name, term, noColor, locale string
@@ -25,7 +25,7 @@ func TestUILaunchBanner(t *testing.T) {
 		{"dumb", "dumb", "", "en_GB.UTF-8", true, title + plain},
 		{"ASCII", "xterm", "1", "C", true, "\n   |+|\n  |||+|  testimony open\n   +||\n" + plain},
 		{"redirected", "xterm", "", "en_GB.UTF-8", false,
-			address + "\nSession library: " + plainRoot + "\nTestimony is running on this computer. Press Ctrl+C to stop.\n"},
+			address + "\nSession library: " + plainRoot + "\nKeep this link private. Press Ctrl+C to stop.\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TERM", tc.term)
@@ -52,7 +52,7 @@ func TestFaderColors(t *testing.T) {
 	}
 	banner := v.uiBanner("address", "library")
 	if !strings.Contains(banner, "\x1b[2mopen\x1b[0m") || !strings.HasSuffix(banner,
-		"  Local    \x1b[36maddress\x1b[0m\n  Library  library\n\n  Press \x1b[1mCtrl+C\x1b[0m to stop.\n") {
+		"  Private  \x1b[36maddress\x1b[0m\n  Library  library\n\n  Press \x1b[1mCtrl+C\x1b[0m to stop.\n") {
 		t.Errorf("launch colors: %q", banner)
 	}
 }

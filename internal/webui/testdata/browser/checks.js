@@ -1,4 +1,8 @@
 // Exercise only the visible app and its public HTTP responses.
+async function authorized(path, init) {
+  const {apiFetch} = await import('./ui.js');
+  return apiFetch(path.slice('/api/'.length), init);
+}
 const get = id => document.querySelector('[data-testid="' + id + '"]');
 const click = id => {
   const node = get(id);
@@ -257,7 +261,7 @@ async function appearanceChecks(large) {
   checkMotion(modal, 'Closing a dialog');
   await waitFor(() => !modal.open, 'import closing');
   check(document.activeElement === get('welcome-import-session'), 'Dismissed import lost its opener');
-  check(!(await (await fetch('/api/sessions')).json()).sessions.length, 'A preview created a session');
+  check(!(await (await authorized('/api/sessions')).json()).sessions.length, 'A preview created a session');
   welcome.focus();
   const request = window.fetch;
   window.fetch = async (url, init) => {
@@ -462,7 +466,7 @@ async function interruptedRecording() {
       'Cannot clear the invalid optional log and return to its chooser');
     click('save-session');
     await waitFor(() => get('transcribe'), 'saving without the broken action log');
-    const detail = await (await fetch('/api/sessions/' + location.hash.slice(1))).json();
+    const detail = await (await authorized('/api/sessions/' + location.hash.slice(1))).json();
     check(detail.manifest.t0_epoch_ms === epoch && detail.audio && detail.video && !detail.interactions,
       'Recovery changed the clock or media after removing a broken log');
     checkMedia(true, true);
@@ -484,7 +488,7 @@ async function interruptedRecording() {
 
     click('export-report');
     await waitFor(() => get('download-archive'), 'second recording preview');
-    const transcript = await fetch('/api/sessions/' + location.hash.slice(1) + '/transcribe', {method: 'POST'});
+    const transcript = await authorized('/api/sessions/' + location.hash.slice(1) + '/transcribe', {method: 'POST'});
     check(transcript.ok, 'The second tab could not transcribe this recording');
     click('download-report');
     await waitFor(() => document.querySelector('dialog [role=alert]')?.innerText.includes('changed'),
@@ -649,16 +653,16 @@ async function recordScreen() {
   click('save-session');
   await waitFor(() => get('transcribe') && get('entry-ev-001'), 'saving a shared window and its action');
   const path = '/api/sessions/' + location.hash.slice(1);
-  const screen = await fetch(path + '/video');
+  const screen = await authorized(path + '/video');
   const media = new Uint8Array(await screen.arrayBuffer());
   check(screen.ok && media.length > 300 && media.length === rescue.length && media.every((b, i) => b === rescue[i]),
     'The screen recovery download differs from saved evidence');
-  const view = await (await fetch(path)).json();
+  const view = await (await authorized(path)).json();
   check(view.video && view.audio && view.timeline[0].t > 3.9 && view.timeline[0].t < 5,
     'The recorded click is missing or uses the wrong clock');
   const player = document.createElement('video');
   player.muted = true;
-  player.src = path + '/video';
+  player.src = view.links.video;
   await waitFor(() => player.readyState >= 2, 'screen preview');
   player.currentTime = 1.6;
   await waitFor(() => player.readyState >= 2 && !player.seeking, 'seeking in the saved video');
@@ -748,7 +752,7 @@ async function recordScreen() {
   await waitFor(() => !get('movie') && get('welcome-import-session'), 'leaving the session during replay');
   check(abandoned.paused && !abandoned.hasAttribute('src'), 'Playback survived a workspace change');
 
-  const wav = await (await fetch(path + '/audio')).blob();
+  const wav = await (await authorized(path + '/audio')).blob();
   click('welcome-import-session');
   await waitFor(() => get('add-evidence'), 'restoring the recovery copies');
   click('add-evidence');
@@ -910,7 +914,7 @@ async function checkSetupDuringTranscription() {
   await waitFor(() => get('transcribe'), 'recording for a setup change');
   const request = window.fetch;
   const path = '/api/sessions/' + location.hash.slice(1);
-  const missing = {...await (await request('/api/speech')).json(), engineReady: false, ready: false};
+  const missing = {...await (await authorized('/api/speech')).json(), engineReady: false, ready: false};
   window.fetch = (url, options) => {
     if (url === '/api/speech') return Promise.resolve(Response.json(missing));
     if (url === path) return Promise.reject(new TypeError('Disconnected'));
@@ -999,7 +1003,7 @@ async function guidedSetup() {
   check(get('copy-engine').closest('.command-box').querySelector('[role=status]').textContent === 'Copied', 'Missing copy confirmation');
   check(!get('copy-model'), 'More than one setup step competes for attention');
   await dismissDialog();
-  check(!(await (await fetch('/api/sessions')).json()).sessions.length, 'Opening setup created a recording');
+  check(!(await (await authorized('/api/sessions')).json()).sessions.length, 'Opening setup created a recording');
 
   await saveMicrophoneRecording(270);
   await waitFor(() => get('setup'), 'guide from the recording');
@@ -1045,7 +1049,7 @@ async function guidedSetup() {
     'Setup lost the recording or ran recognition automatically');
   click('transcribe');
   await waitFor(() => get('entry-utt-001'), 'using the selected local model');
-  check(location.hash === id && (await (await fetch('/api/sessions')).json()).sessions.length === 1,
+  check(location.hash === id && (await (await authorized('/api/sessions')).json()).sessions.length === 1,
     'Transcription left the recording or saved another copy');
 
   click('show-library');
@@ -1068,7 +1072,7 @@ async function exportChoices() {
   const show = async () => {
     trigger.focus();
     trigger.click();
-    await waitFor(() => get('download-archive'), 'export choices');
+    await waitFor(() => document.querySelector('dialog[open] [data-testid="download-archive"]'), 'export choices');
     const dlg = document.querySelector('dialog[open]');
     check(dlg.innerText.includes('transcript.jsonl') && dlg.innerText.includes('report.md') &&
       dlg.innerText.includes('recordings') && dlg.innerText.includes('private'), 'Export conceals sensitive files');
@@ -1089,7 +1093,7 @@ async function exportChoices() {
   check((await files()).length === 1, 'Report choice also downloaded the study');
   await show();
   const request = window.fetch;
-  window.fetch = (url, opts) => opts?.method === 'HEAD' && (url.includes('/archive?') || url.endsWith('/report?timeline=1')) ?
+  window.fetch = (url, opts) => opts?.method === 'HEAD' && (url.includes('/archive?') || url.includes('/report?timeline=1&')) ?
     Promise.resolve(new Response(null, {status: 409})) : request(url, opts);
   try {
     for (const choice of ['download-report', 'download-archive']) {
@@ -1166,7 +1170,7 @@ async function failedRefreshAfterWrite() {
       issues.push('A failed library refresh hid a successful save');
     }
   } finally { window.fetch = request; }
-  const entries = await (await request('/api/sessions')).json();
+  const entries = await (await authorized('/api/sessions')).json();
   check(entries.sessions.length === 1 && refreshes === 1, 'A retry made duplicate sessions');
   const original = get('seek');
   click('refresh');
@@ -1214,6 +1218,13 @@ async function retryAfterWrite(action, suffix, result) {
 }
 
 async function exercise() {
+  check(!/^#(access|launch)=/.test(location.hash), 'Access was left in the browser address');
+  if (location.search === '?locked') {
+    await waitFor(() => get('retry-library'), 'the private link reminder');
+    check(/private link/.test(document.body.textContent), 'A locked tab needs a link from the terminal');
+    check(!get('explore-sample'), 'A locked tab offered to change the library');
+    return;
+  }
   const compact = innerWidth < 711;
   const library = () => { if (innerWidth <= 900) click('show-library'); };
   const findings = () => { if (compact) click('mobile-findings'); };
@@ -1262,7 +1273,7 @@ async function exercise() {
     // While the next session is opening, the earlier merge finishes.
     await delayed('/api/sessions/' + other, () => click('open-' + other), async () => {
       click('merge');
-      await waitFor(async () => (await (await fetch('/api/sessions/' + owner)).json()).merged, 'a saved timeline');
+      await waitFor(async () => (await (await authorized('/api/sessions/' + owner)).json()).merged, 'a saved timeline');
     });
     await waitFor(() => location.hash.slice(1) === other, 'the selected session after an earlier merge');
     const first = get('open-' + owner), second = get('open-' + other);
@@ -1567,9 +1578,9 @@ async function exercise() {
   }
   click('save-session');
   await waitFor(() => get('transcribe') && !get('play').disabled, 'saved recording');
-  const saved = await (await fetch('/api/sessions')).json();
+  const saved = await (await authorized('/api/sessions')).json();
   const id = saved.sessions.find(session => session.app === 'Test recording').id;
-  const wav = await (await fetch('/api/sessions/' + id + '/audio')).blob();
+  const wav = await (await authorized('/api/sessions/' + id + '/audio')).blob();
   check(wav.size > 16000, 'Recording too short');
   const original = new Uint8Array(await wav.arrayBuffer());
   check(backup.length === original.length && backup.every((b, i) => b === original[i]),
@@ -1653,7 +1664,7 @@ async function exercise() {
   check(initialTime === 0.3, 'Play rewound the last event between durationchange and loadedmetadata');
   if (get('play').getAttribute('aria-label') === 'Pause') click('play');
   check(!copied, 'The browser decoded an entire canonical recording again');
-  const imported = new Uint8Array(await (await fetch('/api/sessions/' + location.hash.slice(1) + '/audio')).arrayBuffer());
+  const imported = new Uint8Array(await (await authorized('/api/sessions/' + location.hash.slice(1) + '/audio')).arrayBuffer());
   check(imported.length === original.length && imported.every((b, i) => b === original[i]),
     'Reimporting a recording changed samples');
   const sessionPath = '/api/sessions/' + location.hash.slice(1);
@@ -1866,7 +1877,7 @@ async function exercise() {
   get('audio-offset').value = '0.1';
   click('save-session');
   await waitFor(() => get('transcribe'), 'decoded stereo');
-  const mono = await (await fetch('/api/sessions/' + location.hash.slice(1) + '/audio')).arrayBuffer();
+  const mono = await (await authorized('/api/sessions/' + location.hash.slice(1) + '/audio')).arrayBuffer();
   check(mono.byteLength === 16044 && new DataView(mono).getInt16(44, true) === 12288,
     'Stereo audio needs conversion to mono');
 
@@ -1894,6 +1905,7 @@ async function exercise() {
 
 try {
   await exercise();
+  check((await fetch('/api/sessions')).status === 401, 'Library access leaked to an unauthenticated request');
   await fetch('/result', {method: 'POST', body: 'PASS'});
 } catch (err) {
   await fetch('/result', {method: 'POST', body: err.message + '\n' + (err.stack || '').replaceAll(location.origin, '')});

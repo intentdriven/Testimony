@@ -11,7 +11,7 @@ import (
 
 func TestBrowserTimelineDisplaysTerminalText(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	const rows = `{"t":2000,"kind":"terminal_output","text":"\u001b[34mdocs\u001b[0m [0m\r\n"}
 {"t":3000,"kind":"click","text":"\u001b[34mSave"}
 {"t":4000,"kind":"terminal_output","text":"\u001b[33mP\u202eath\u200b\u001b[0m\nDone"}`

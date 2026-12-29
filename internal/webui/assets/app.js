@@ -1,4 +1,4 @@
-import {api, button, control, date, el, icon, modal, notice, select} from './ui.js';
+import {api, button, control, date, el, icon, modal, notice, select, unlockTab} from './ui.js';
 import {timeline} from './timeline.js';
 import {findings} from './findings.js';
 
@@ -397,7 +397,7 @@ function workspace(s) {
   const left = el('section', 'transcript');
   const right = el('aside', 'findings');
   const strip = el('div', 'player');
-  player = timeline(s, path, strip, left);
+  player = timeline(s, strip, left);
   const showTimeline = button('mobile-timeline', 'Timeline', '', () => switchPane(false));
   const findingCount = el('span', 'count', s.findings.length);
   const showFindings = button('mobile-findings', 'Findings', '', () => switchPane(true), 'Findings', findingCount);
@@ -446,7 +446,7 @@ function workspace(s) {
     const trigger = button('export-report', 'Export', 'btn export', async () => {
       try {
         const {showExport} = await import('./export.js');
-        if (trigger.isConnected && !dialogOpen()) showExport(path, nameOf({...m, id: s.id}), s.merged);
+        if (trigger.isConnected && !dialogOpen()) showExport(path, nameOf({...m, id: s.id}), s);
       } catch (e) { notice(e.message, true); }
     }, icon('download', 18), el('span', '', 'Export'));
     trigger.title = 'Export';
@@ -507,7 +507,16 @@ function transcription(s, path, actions) {
   actions.append(run);
 }
 
-window.addEventListener('popstate', () => openSession(idFromHash()));
+async function openAddress(initial = false) {
+  try {
+    if (await unlockTab() || initial || !speech) return reload(idFromHash());
+    return openSession(idFromHash());
+  } catch {
+    libraryStatus('Open the full private link from the terminal running Testimony.');
+  }
+}
+
+window.addEventListener('popstate', () => openAddress());
 window.addEventListener('keydown', e => {
   if (dialogOpen() || e.metaKey || e.altKey || e.ctrlKey) return;
   if (e.key === 'Escape') return closeDrawer();
@@ -517,4 +526,4 @@ window.addEventListener('keydown', e => {
     player.toggle();
   }
 });
-reload(idFromHash());
+openAddress(true);

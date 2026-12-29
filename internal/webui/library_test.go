@@ -57,7 +57,7 @@ func sampleSession(t *testing.T, h http.Handler) string {
 
 func TestBrowserReviewRechecksRevisionUnderAppendLock(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	before := fetch[workspace](t, h, "GET", path, "")
 	body := `{"finding":"F-002","verdict":"rejected","revision":"` + before.Revision + `"}`
@@ -120,7 +120,7 @@ func (w *reportResponse) Write(p []byte) (int, error) {
 }
 
 func TestReportDownloadBoundsWrites(t *testing.T) {
-	h := webui.NewHandler(webui.Options{Root: t.TempDir()}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir()}, host)
 	text := strings.Repeat("Save the changes. ", 30000)
 	path := create(t, h, `{"app":"Settings"}`, map[string]string{
 		"transcript": `{"id":"utt-001","t0":1,"text":"` + text + `"}`,
@@ -139,7 +139,7 @@ func TestReportDownloadBoundsWrites(t *testing.T) {
 func TestOpenOfflineSample(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", "")
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	lib := fetch[struct {
 		Sessions []struct{ ID, App, Participant string }
@@ -182,7 +182,7 @@ func TestOpenOfflineSample(t *testing.T) {
 
 func TestReviewCurrentEvidence(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	read := func() workspace { return fetch[workspace](t, h, "GET", path, "") }
 	submit := func(view workspace, value string) int {
@@ -227,7 +227,7 @@ func TestReviewCurrentEvidence(t *testing.T) {
 
 func TestLibraryRecognizesOnlySessions(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	for _, item := range []struct{ id, manifest string }{
 		{"project", `{"name":"Other project"}`},
 		{"empty", `{"session":""}`},
@@ -260,7 +260,7 @@ func TestLibraryRecognizesOnlySessions(t *testing.T) {
 
 func TestBrowserMatchesReportSpeechWindow(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	const line = `{"id":"utt-001","t0":2.6,"t1":2.9,"text":"Save."}`
 	path := create(t, h, "{}", map[string]string{"transcript": line})
 	view := fetch[workspace](t, h, "GET", path, "")
@@ -276,7 +276,7 @@ func TestBrowserMatchesReportSpeechWindow(t *testing.T) {
 
 func TestVideoActionUsesReportWindow(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := create(t, h, `{"t0_epoch_ms":1000}`, map[string]string{
 		"audio": "12", "video": webm,
 		"interactions": `{"t":3600,"kind":"click","text":"Save"}`,
@@ -290,7 +290,7 @@ func TestVideoActionUsesReportWindow(t *testing.T) {
 
 func TestBrowserTimelineLeavesWordAlignmentInEvidence(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	const speech = `{"id":"utt-001","t0":0.5,"t1":1.5,"speaker":"P1","text":"Save.","words":[{"w":"Save.","t":0.65}]}`
 	path := create(t, h, `{"app":"Settings"}`, map[string]string{"transcript": speech})
 	timeline := filepath.Join(root, filepath.Base(path), session.TimelineFile)
@@ -322,7 +322,7 @@ func TestBrowserTimelineLeavesWordAlignmentInEvidence(t *testing.T) {
 
 func TestIncompleteTimelinePayloadRendersAnEmptyEntry(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	if err := os.WriteFile(filepath.Join(root, filepath.Base(path), session.TimelineFile), []byte(`{"id":"utt-001","src":"speech","t":1}`), 0600); err != nil {
 		t.Fatal(err)
@@ -334,7 +334,7 @@ func TestIncompleteTimelinePayloadRendersAnEmptyEntry(t *testing.T) {
 }
 
 func TestReviewReturnsUpdatedFindingsWithoutReloadingTimeline(t *testing.T) {
-	h := webui.NewHandler(webui.Options{Root: t.TempDir()}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir()}, host)
 	path := sampleSession(t, h)
 	before := fetch[workspace](t, h, "GET", path, "")
 	state := fetch[workspace](t, h, "POST", path+"/review", `{"finding":"F-002","verdict":"confirmed","revision":"`+before.Revision+`"}`)
@@ -365,7 +365,7 @@ func BenchmarkBrowserReviewSnapshot(b *testing.B) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		b.Fatal(err)
 	}
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(b, webui.Options{Root: root}, host)
 	const endpoint = "/api/sessions/study"
 	var view workspace
 	res := request(h, "GET", endpoint, "")

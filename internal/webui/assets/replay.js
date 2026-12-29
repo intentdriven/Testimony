@@ -2,7 +2,7 @@ import {button, clock, closeModal, control, el, icon, modal} from './ui.js';
 
 // The recording supplies pixels only. The microphone is a separate file
 // with a signed offset on the session clock.
-export function replay(session, path, position, entry, rate) {
+export function replay(session, links, position, entry, rate) {
   const dialog = modal(entry ? 'Replay clip' : 'Screen recording', stop);
   dialog.classList.add('replay');
   const video = control('video', 'movie', 'Recorded screen');
@@ -155,10 +155,10 @@ export function replay(session, path, position, entry, rate) {
       message.textContent = 'The microphone recording is unavailable. You can still watch the video.';
     };
     voice.defaultPlaybackRate = voice.playbackRate = rate;
-    voice.src = '/api/' + path + '/audio';
+    voice.src = links.audio;
   }
   video.defaultPlaybackRate = video.playbackRate = rate;
-  video.src = '/api/' + path + '/video';
+  video.src = links.video;
   dialog.append(video, controls, message);
   if (voice) dialog.append(voice);
   if (entry) {

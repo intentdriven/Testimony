@@ -220,6 +220,7 @@ func (l *library) previewExport(w http.ResponseWriter, r *http.Request, dir stri
 	base := exportBase(dir, m)
 	sendJSON(w, map[string]any{
 		"files": files, "reportName": base + "-report.md", "archiveName": base + "-session.zip", "revision": a.revision,
+		"archiveURL": l.access.download(filepath.Base(dir), "archive", "revision="+a.revision),
 	})
 }
 

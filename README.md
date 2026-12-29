@@ -68,8 +68,9 @@ testimony open
 **Testimony opens in your web browser.** Leave the Terminal window open
 while you work. The browser connects to Testimony on your computer.
 
-If the page doesn’t open, copy the address starting with `http://` from
+If the page doesn’t open, copy the full link starting with `http://` from
 Terminal, paste it into your browser’s address bar, and press **Enter**.
+Keep the link private. It opens your library while Testimony is running.
 
 ### 2. Open the sample
 

@@ -135,9 +135,9 @@ func (v terminalView) uiBanner(address, root string) string {
 	root = session.SafeText(root)
 	if !v.tty {
 		// Scripts read the URL from the first line.
-		return fmt.Sprintf("%s\nSession library: %s\nTestimony is running on this computer. Press Ctrl+C to stop.\n", address, root)
+		return fmt.Sprintf("%s\nSession library: %s\nKeep this link private. Press Ctrl+C to stop.\n", address, root)
 	}
-	return fmt.Sprintf("\n  %s\n\n  Local    %s\n  Library  %s\n\n  Press %s to stop.\n",
+	return fmt.Sprintf("\n  %s\n\n  Private  %s\n  Library  %s\n\n  Press %s to stop.\n",
 		v.bannerTitle("open"), v.paint("36", address), root, v.paint("1", "Ctrl+C"))
 }
 

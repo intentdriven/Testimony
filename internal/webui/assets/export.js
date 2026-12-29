@@ -1,9 +1,9 @@
 import {api, button, closeModal, control, el, icon, modal} from './ui.js';
 
-export async function showExport(path, name, merged) {
+export async function showExport(path, name, {merged, links}) {
   const dlg = modal('Export session');
   const report = control('a', 'download-report', 'Download report only', 'btn');
-  report.href = '/api/' + path + '/report' + (merged ? '?timeline=1' : '?recording=1');
+  report.href = links.report;
   report.download = '';
   report.append(icon('download'), 'Download report');
   let checking = false;
@@ -68,7 +68,7 @@ export async function showExport(path, name, merged) {
     report.title = info.reportName;
     const files = el('ul', 'export-files');
     for (const file of info.files) files.append(el('li', '', el('code', '', file)));
-    const url = '/api/' + path + '/archive?revision=' + encodeURIComponent(info.revision);
+    const url = info.archiveURL;
     const archive = button('download-archive', 'Download complete session as ZIP', 'btn primary',
       () => download(archive, url, info.archiveName), icon('download'), 'Download ZIP');
     archive.title = info.archiveName;

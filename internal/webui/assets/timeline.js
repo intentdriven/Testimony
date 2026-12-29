@@ -102,7 +102,7 @@ function actionLink(event, jump) {
   return link;
 }
 
-export function timeline(session, path, strip, section) {
+export function timeline(session, strip, section) {
   const entries = session.timeline;
   const showSpeaker = entries.some(e => e.src === 'speech' && e.payload.speaker &&
     e.payload.speaker !== session.manifest.participant);
@@ -234,7 +234,7 @@ export function timeline(session, path, strip, section) {
       if (!destroyed && !document.querySelector('dialog[open]')) {
         // Play can restart while the first replay module is loading.
         if (playing) pause();
-        closeReplay = replay({audio: hasAudio(), offset}, path, now, entry, Number(speed.value));
+        closeReplay = replay({audio: hasAudio(), offset}, session.links, now, entry, Number(speed.value));
       }
     } catch { notice('Could not open the recording. Check that Testimony is still running.', true); }
   }
@@ -503,7 +503,7 @@ export function timeline(session, path, strip, section) {
       notice('Unable to play audio.wav. Check the recording.', true);
     };
     audio.preload = 'metadata';
-    audio.src = '/api/' + path + '/audio';
+    audio.src = session.links.audio;
   }
   applyFilters();
   updateDuration();

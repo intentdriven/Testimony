@@ -60,7 +60,7 @@ func create(t *testing.T, h http.Handler, meta string, files map[string]string) 
 func TestSaveAndSeekLocalAudio(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", "")
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	media := "\x10\x22\x32\x41"
 	path := create(t, h, `{"app":"Settings","participant":"P2","tasks":["Change theme"],"t0_epoch_ms":10000}`, map[string]string{"audio": media})
 	data := fetch[workspace](t, h, "GET", path, "")
@@ -89,7 +89,7 @@ func TestSaveAndSeekLocalAudio(t *testing.T) {
 }
 
 func TestImportAlignedEvidence(t *testing.T) {
-	h := webui.NewHandler(webui.Options{Root: t.TempDir()}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir()}, host)
 	path := create(t, h, `{"t0_epoch_ms":2000}`, map[string]string{"transcript": `{"id":"utt-001","t0":0.5,"t1":1.5,"text":"Save it."}`, "interactions": `{"kind":"click","t":3000,"text":"Save"}`})
 	data := fetch[workspace](t, h, "GET", path, "")
 	if !data.Merged || len(data.Timeline) != 2 || data.Timeline[0].T != 0.5 || data.Timeline[1].T != 1 || data.Manifest.Participant != "P1" {
@@ -99,7 +99,7 @@ func TestImportAlignedEvidence(t *testing.T) {
 
 func TestIncompleteImportLeavesLibraryAlone(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	for _, tc := range []struct{ meta, part, data string }{
 		{"{}", "audio", ""},
 		{"{}", "audio", "x"},

@@ -13,8 +13,14 @@ selected session library over a local connection. Saving a recording sends
 it from the tab to that process. Closing the tab leaves the server running
 until you stop it with Ctrl+C in the terminal.
 
-There is no login. While the server runs, other users and processes on the
-same computer can reach the library, including its recordings and exports.
+The private link in the terminal unlocks the library for this run. Anyone
+on this computer with the full link can open it, so keep it out of shared
+logs, screenshots, and messages. The automatic browser launch uses a
+separate one-use link. The tab removes the link from the address bar and
+keeps access in tab storage when available. A recording or download link
+grants access to that file only. Stopping the server ends access through
+these links. Files you download remain on disk.
+
 Testimony creates new library and session folders with owner-only
 permissions. Existing folders keep their permissions. Check who can read
 them on a shared computer. Backups and synchronisation software can copy

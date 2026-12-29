@@ -26,7 +26,7 @@ func TestSaveAndSeekScreenVideo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			h := webui.NewHandler(webui.Options{Root: root}, host)
+			h := unlocked(t, webui.Options{Root: root}, host)
 			// The generic upload helper names every file "recording". Only
 			// the container bytes identify the screen recording's format.
 			video := tc.data + strings.Repeat("x", 8192)
@@ -56,7 +56,7 @@ func TestSaveAndSeekScreenVideo(t *testing.T) {
 
 func TestExistingScreenVideo(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := create(t, h, "{}", map[string]string{"transcript": `{"id":"utt-001","t0":1,"t1":2,"text":"Save it."}`})
 	dir := filepath.Join(root, filepath.Base(path))
 	check := func(data, mime string) {
@@ -100,7 +100,7 @@ func TestExistingScreenVideo(t *testing.T) {
 
 func TestRejectScreenVideoBeforePublishing(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	for _, tc := range []struct {
 		name, audio, reason string
 		videos              []string

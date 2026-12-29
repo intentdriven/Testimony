@@ -51,6 +51,7 @@ printf '%s' '{"transcription":[{"offsets":{"from":100,"to":550},"text":"Change t
 	}
 	for _, tc := range []struct{ size, model, query string }{
 		{"1440,900", model, ""},
+		{"943,730", model, "?locked"},
 		{"390,844", model, ""},
 		{"320,640", filepath.Join(tools, "unavailable.bin"), "?setup"},
 		{"414,860", filepath.Join(tools, "other.bin"), "?guide"},
@@ -160,7 +161,10 @@ user_pref("ui.prefersReducedMotion", 1);
 					}
 				}
 			}
-			app := webui.NewHandler(webui.Options{Root: root, Model: tc.model, Language: "en"}, srv.Listener.Addr().String())
+			app, err := webui.NewHandler(webui.Options{Root: root, Model: tc.model, Language: "en"}, srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
 			// Record only fixed labels. Repeated requests update the last
 			// checkpoint without growing the trace or logging session names.
 			start := time.Now()
@@ -189,7 +193,17 @@ user_pref("ui.prefersReducedMotion", 1);
 						w.Header()[k] = v
 					}
 					io.WriteString(w, strings.Replace(page.Body.String(), "</body>", `<img hidden src="/wait" alt=""><script type="module" src="/checks.js"></script></body>`, 1))
+				case "/api/unlock":
+					if r.Header.Get("Origin") == srv.URL {
+						mark("launch-origin")
+					} else {
+						mark("missing-origin")
+					}
+					app.ServeHTTP(w, r)
 				case "/api/sessions":
+					if r.Header.Get("Authorization") == "" {
+						mark("locked")
+					}
 					mark("library")
 					if libraryUnavailable.Swap(false) {
 						http.Error(w, "Cannot read the session library.", 500)
@@ -269,13 +283,17 @@ user_pref("ui.prefersReducedMotion", 1);
 			})
 			srv.Start()
 			defer srv.Close()
+			address := srv.URL + tc.query
+			if tc.query != "?locked" {
+				address = strings.Replace(app.AutomaticLaunchURL(), "/#", "/"+tc.query+"#", 1)
+			}
 			cmd := exec.CommandContext(ctx, firefox, "--headless", "--no-remote", "--profile", profile,
-				"--screenshot", filepath.Join(profile, "render.png"), "--window-size", tc.size, srv.URL+tc.query)
+				"--screenshot", filepath.Join(profile, "render.png"), "--window-size", tc.size, address)
 			// Keep the browser's profile registry separate from the user's.
 			dir := t.TempDir()
 			cmd.Env = append(os.Environ(), "PATH="+browserPath, "HOME="+dir, "MOZ_APP_DATA="+dir, "MOZ_LOCAL_APP_DATA="+dir)
 			mark("launch")
-			err := cmd.Run()
+			err = cmd.Run()
 			mu.Lock()
 			t.Logf("browser ms: %s; last %s; exit +%d", strings.Join(first, ", "), last, time.Since(start).Milliseconds())
 			mu.Unlock()

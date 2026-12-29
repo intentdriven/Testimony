@@ -152,13 +152,53 @@ export async function closeModal(dialog) {
   dialog.close();
 }
 
+let access = '';
+const tabKey = 'testimony.access';
+
+// Fragments never reach the HTTP server. Remove the launch credential
+// before routing to a session, even if storage or the exchange fails.
+export async function unlockTab() {
+  const link = /^#(access|launch)=(.*)$/.exec(location.hash);
+  if (!link) {
+    if (!access) {
+      try { access = sessionStorage.getItem(tabKey) || ''; } catch { /* Memory only. */ }
+    }
+    return false;
+  }
+  history.replaceState(null, '', location.pathname + location.search);
+  let key = link[2];
+  if (/^[A-Za-z0-9_-]{32,43}$/.test(key)) {
+    if (link[1] === 'launch') {
+      const response = await localFetch('unlock', {method: 'POST'}, key);
+      key = response.ok ? (await response.json()).access : '';
+    }
+    if (key) {
+      access = key;
+      try { sessionStorage.setItem(tabKey, key); } catch { /* Memory only. */ }
+    }
+  }
+  return true;
+}
+
+function localFetch(path, init, key) {
+  const headers = new Headers(init?.headers);
+  if (key) headers.set('Authorization', 'Bearer ' + key);
+  // Firefox sends a null Origin for same-origin POSTs with no-referrer.
+  // Send only the origin on private API calls. No redirects or off-site URLs.
+  return fetch('/api/' + path, {...init, headers, mode: 'same-origin', redirect: 'error', referrerPolicy: 'origin'});
+}
+
+export function apiFetch(path, init) {
+  return localFetch(path, init, access);
+}
+
 export async function api(path, init) {
   let response;
   try {
-    response = await fetch('/api/' + path, init);
+    response = await apiFetch(path, init);
   } catch (err) {
     if (err.name === 'AbortError') throw err;
-    throw Error('Testimony is unavailable. Check that the command is still running and reopen its local address.');
+    throw Error('Testimony is unavailable. Check that the command is still running and open its private link.');
   }
   if (!response.ok) throw Error((await response.text()).trim() || 'Could not complete this action.');
   return response.json();

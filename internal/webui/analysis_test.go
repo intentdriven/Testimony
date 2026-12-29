@@ -24,7 +24,7 @@ func TestOpenAndMergeExistingCLISession(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, session.InteractionsFile), []byte(`{"t":3500,"kind":"click","text":"Save"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := "/api/sessions/" + filepath.Base(dir)
 	data := fetch[workspace](t, h, "GET", path, "")
 	if data.Merged {
@@ -47,7 +47,7 @@ func TestOpenAndMergeExistingCLISession(t *testing.T) {
 }
 
 func TestAnalysisRoundTrip(t *testing.T) {
-	h := webui.NewHandler(webui.Options{Root: t.TempDir()}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir()}, host)
 	path := create(t, h, `{"app":"Settings"}`, map[string]string{"transcript": `{"id":"utt-001","t0":0.5,"t1":1.5,"text":"Nothing happened."}`})
 	prompt := request(h, "GET", path+"/analysis", "")
 	if prompt.Code != 200 || !strings.Contains(prompt.Body.String(), "Nothing happened.") || !strings.Contains(prompt.Body.String(), "testimony-analysis/v1") || !strings.Contains(prompt.Header().Get("Content-Disposition"), "attachment") {
@@ -75,7 +75,7 @@ func TestAnalysisRoundTrip(t *testing.T) {
 
 func TestBrowserFollowsTheAcceptedQuote(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := create(t, h, `{"app":"Settings"}`, map[string]string{
 		"transcript": `{"id":"utt-\u200b001","t0":3,"text":"Save\tnow."}`,
 	})

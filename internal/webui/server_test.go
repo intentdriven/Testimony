@@ -25,7 +25,7 @@ func request(h http.Handler, method, path, body string) *httptest.ResponseRecord
 }
 
 func TestLocalWorkspace(t *testing.T) {
-	handler := webui.NewHandler(webui.Options{Root: t.TempDir()}, host)
+	handler := unlocked(t, webui.Options{Root: t.TempDir()}, host)
 	for _, path := range []string{"/", "/app.js", "/app.css", "/export.js", "/screen.js", "/webm.js", "/replay.js", "/api/sessions"} {
 		w := request(handler, "GET", path, "")
 		if w.Code != 200 || w.Body.Len() == 0 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'self'") {
@@ -117,7 +117,7 @@ func checkDelayedResponse(t *testing.T, h http.Handler, path, body, other string
 }
 
 func TestDelayedReviewResponse(t *testing.T) {
-	h := webui.NewHandler(webui.Options{Root: t.TempDir()}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir()}, host)
 	path := sampleSession(t, h)
 	before := fetch[workspace](t, h, "GET", path, "")
 	body := `{"finding":"F-002","verdict":"confirmed","revision":"` + before.Revision + `"}`

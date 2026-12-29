@@ -29,7 +29,7 @@ type exportPreview struct {
 
 func TestExportDownloadNames(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	var last string
 	for _, id := range []string{"copy-1", "copy-2"} {
 		dir := filepath.Join(root, id)
@@ -91,7 +91,7 @@ func TestReportFromRecordingDialogCannotAcquireNewSpeech(t *testing.T) {
 
 func TestTimelineReportCannotBecomeARecordingSummary(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	url := path + "/report?timeline=1"
 	if r := request(h, "GET", url, ""); r.Code != 200 || !strings.Contains(r.Body.String(), "**Utterances:** 10") {
@@ -118,7 +118,7 @@ func TestTimelineReportCannotBecomeARecordingSummary(t *testing.T) {
 func TestExportBeforeTranscription(t *testing.T) {
 	for _, video := range []string{"", webm, mp4} {
 		root := t.TempDir()
-		h := webui.NewHandler(webui.Options{Root: root}, host)
+		h := unlocked(t, webui.Options{Root: root}, host)
 		files := map[string]string{"audio": "123456"}
 		want := []string{session.ReportFile, session.ManifestFile, session.AudioFile}
 		if video != "" {
@@ -189,7 +189,7 @@ func TestExportBeforeTranscription(t *testing.T) {
 
 func TestExportCompleteSession(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	dir := filepath.Join(root, filepath.Base(path))
 	for name, data := range map[string]string{
@@ -277,7 +277,7 @@ func TestExportCompleteSession(t *testing.T) {
 
 func TestExportRequiresCurrentPreview(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	dir := filepath.Join(root, filepath.Base(path))
 	preview := fetch[exportPreview](t, h, "GET", path+"/export", "")
@@ -314,7 +314,7 @@ func TestExportRefusesUnsafeFiles(t *testing.T) {
 	for _, kind := range []string{"symlink", "FIFO", "directory"} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
-			h := webui.NewHandler(webui.Options{Root: root}, host)
+			h := unlocked(t, webui.Options{Root: root}, host)
 			path := create(t, h, "{}", map[string]string{"transcript": `{"id":"utt-001","t0":1,"t1":2,"text":"Save it."}`})
 			preview := fetch[exportPreview](t, h, "GET", path+"/export", "")
 			file := filepath.Join(root, filepath.Base(path), session.AudioFile)
@@ -349,7 +349,7 @@ func TestExportRefusesUnsafeFiles(t *testing.T) {
 
 func TestExportChecksReportBeforeSendingZIP(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	dir := filepath.Join(root, filepath.Base(path))
 	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte("private notes"), 0600); err != nil {
@@ -366,7 +366,7 @@ func TestExportChecksReportBeforeSendingZIP(t *testing.T) {
 
 func TestExportReleasesLocksBeforeStreaming(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	dir := filepath.Join(root, filepath.Base(path))
 	before := fetch[workspace](t, h, "GET", path, "")
@@ -420,7 +420,7 @@ func TestExportProtectsReviewSnapshotDuringTransfer(t *testing.T) {
 	for _, replacement := range []string{"", "modified", "modified-longer"} {
 		edit := replacement != ""
 		root := t.TempDir()
-		h := webui.NewHandler(webui.Options{Root: root}, host)
+		h := unlocked(t, webui.Options{Root: root}, host)
 		path := sampleSession(t, h)
 		dir := filepath.Join(root, filepath.Base(path))
 		// Make the ZIP writer flush before the review file is read.
@@ -489,7 +489,7 @@ func TestExportProtectsReviewSnapshotDuringTransfer(t *testing.T) {
 
 func TestExportAbortsIfRecordingChangesDuringTransfer(t *testing.T) {
 	root := t.TempDir()
-	h := webui.NewHandler(webui.Options{Root: root}, host)
+	h := unlocked(t, webui.Options{Root: root}, host)
 	path := sampleSession(t, h)
 	dir := filepath.Join(root, filepath.Base(path))
 	audio := filepath.Join(dir, session.AudioFile)

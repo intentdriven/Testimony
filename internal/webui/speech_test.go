@@ -33,7 +33,7 @@ func speechLibraryAt(t *testing.T, root, script string) http.Handler {
 	if err := os.WriteFile(filepath.Join(tools, "whisper-cli"), []byte("#!/bin/sh\n"+script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	return webui.NewHandler(webui.Options{Root: root, Model: model, Language: "en"}, host)
+	return unlocked(t, webui.Options{Root: root, Model: model, Language: "en"}, host)
 }
 
 func TestCheckSpeechWithoutReloadingTheLibrary(t *testing.T) {
@@ -41,7 +41,7 @@ func TestCheckSpeechWithoutReloadingTheLibrary(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", tools)
 	model := filepath.Join(home, "other.bin")
-	h := webui.NewHandler(webui.Options{Root: t.TempDir(), Model: model, Language: "en"}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir(), Model: model, Language: "en"}, host)
 	type status struct {
 		EngineReady, ModelReady, Ready, TinyReady bool
 		Reason, Model                             string
@@ -75,7 +75,7 @@ func TestCheckSpeechWithoutReloadingTheLibrary(t *testing.T) {
 // Exercise the command the browser actually offers. PATH contains only
 // file utilities. Both the transfer and checksum are local test doubles.
 func TestSpeechDownloadPublishesOnlyVerifiedFiles(t *testing.T) {
-	h := webui.NewHandler(webui.Options{Root: t.TempDir()}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir()}, host)
 	js := request(h, "GET", "/setup.js", "").Body.String()
 	_, value, ok := strings.Cut(js, "const download = ")
 	if !ok || len(value) == 0 {
@@ -146,7 +146,7 @@ func TestSpeechGuideSelectsOnlyTheLocalStarter(t *testing.T) {
 	home, tools := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", tools)
-	h := webui.NewHandler(webui.Options{Root: t.TempDir(), Model: "unavailable", Language: "en"}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir(), Model: "unavailable", Language: "en"}, host)
 	script := "#!/bin/sh\n" + `test "$2" = "$HOME/models/ggml-tiny.en.bin" || exit 2
 ` + speechFixture
 	if err := os.WriteFile(filepath.Join(tools, "whisper-cli"), []byte(script), 0700); err != nil {
@@ -179,7 +179,7 @@ func TestSpeechGuideSelectsOnlyTheLocalStarter(t *testing.T) {
 	}
 	post("", 503)
 	post("?model=tiny.en", 200)
-	other := webui.NewHandler(webui.Options{Root: t.TempDir(), Model: "base", Language: "fr"}, host)
+	other := unlocked(t, webui.Options{Root: t.TempDir(), Model: "base", Language: "fr"}, host)
 	if fetch[struct{ TinyReady bool }](t, other, "GET", "/api/speech", "").TinyReady {
 		t.Error("offered an English-only model for another language")
 	}
@@ -234,7 +234,7 @@ func TestTranscribeAudioAfterEmptyCLIMerge(t *testing.T) {
 
 func TestNoSpeechToolsRequiredToKeepAudio(t *testing.T) {
 	t.Setenv("PATH", "")
-	h := webui.NewHandler(webui.Options{Root: t.TempDir(), Model: "base", Language: "en"}, host)
+	h := unlocked(t, webui.Options{Root: t.TempDir(), Model: "base", Language: "en"}, host)
 	state := fetch[struct {
 		Speech struct {
 			Ready  bool

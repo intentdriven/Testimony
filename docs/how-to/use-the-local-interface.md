@@ -10,11 +10,11 @@ testimony open
 
 Testimony starts a local server and opens your default browser
 automatically. Keep the terminal open. If the browser stays closed, copy
-the address from the terminal into a browser on the same computer. Use
-`testimony open -no-open` to choose the browser yourself. If `open` is
-missing from `testimony --help`, see [Install Testimony](install.md).
+the full private link from the terminal into a browser on this computer.
+Use the same link to open another tab or restore access after a refresh.
+Keep the link private. To choose your browser, run `testimony open -no-open`.
 
-The default library is `~/Testimony/sessions`. The server has no login.
+The default library is `~/Testimony/sessions`.
 Choose a trusted computer and keep your library and downloads outside
 folders you synchronise with other devices.
 

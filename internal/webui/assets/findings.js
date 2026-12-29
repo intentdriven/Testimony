@@ -106,7 +106,7 @@ export function findings(session, path, section, showEvidence, updateCount, chan
     }
     const request = control('a', 'analysis-request', 'Download analysis request', 'btn');
     request.download = 'analysis-request.md';
-    request.href = '/api/' + path + '/analysis';
+    request.href = session.links.analysis;
     request.append(icon('download', 15), 'Analysis request');
     const file = control('input', 'import-findings', 'Import findings JSON');
     file.type = 'file';

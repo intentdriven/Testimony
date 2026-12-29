@@ -104,17 +104,18 @@ type finding struct {
 
 type detail struct {
 	findingState
-	Transcript    bool             `json:"transcript"`
-	Interactions  bool             `json:"interactions"`
-	Audio         bool             `json:"audio"`
-	Video         bool             `json:"video"`
-	CanTranscribe bool             `json:"canTranscribe"`
-	Offset        float64          `json:"offset"`
-	AudioError    string           `json:"audioError,omitempty"`
-	ID            string           `json:"id"`
-	Manifest      session.Manifest `json:"manifest"`
-	Merged        bool             `json:"merged"`
-	Timeline      []timeline.Entry `json:"timeline"`
+	Links         map[string]string `json:"links"`
+	Transcript    bool              `json:"transcript"`
+	Interactions  bool              `json:"interactions"`
+	Audio         bool              `json:"audio"`
+	Video         bool              `json:"video"`
+	CanTranscribe bool              `json:"canTranscribe"`
+	Offset        float64           `json:"offset"`
+	AudioError    string            `json:"audioError,omitempty"`
+	ID            string            `json:"id"`
+	Manifest      session.Manifest  `json:"manifest"`
+	Merged        bool              `json:"merged"`
+	Timeline      []timeline.Entry  `json:"timeline"`
 }
 
 type findingState struct {
@@ -194,6 +195,20 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 	data.CanTranscribe = data.Audio && !data.Transcript && !hasSpeech &&
 		(len(data.Timeline) == 0 || data.Interactions) && errors.Is(err, os.ErrNotExist)
 	data.findingState = reviewState(fs, vs)
+	choice := "recording=1"
+	if data.Merged {
+		choice = "timeline=1"
+	}
+	data.Links = map[string]string{
+		"report":   l.access.download(data.ID, "report", choice),
+		"analysis": l.access.download(data.ID, "analysis", ""),
+	}
+	if data.Audio {
+		data.Links["audio"] = l.access.download(data.ID, "audio", "")
+	}
+	if data.Video {
+		data.Links["video"] = l.access.download(data.ID, "video", "")
+	}
 	sendJSON(w, data)
 }
 

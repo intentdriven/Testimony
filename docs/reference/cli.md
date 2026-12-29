@@ -177,13 +177,14 @@ testimony open [-out ~/Testimony/sessions] [-no-open]
 ```
 
 Serves the [local interface](../how-to/use-the-local-interface.md) on a
-loopback port chosen at launch. Prints the URL and library directory to standard output
-and opens the address in the default browser. The server runs until interrupted.
-Closing the browser leaves the server running.
+loopback port chosen at launch. Prints a private link and library directory to
+standard output. The link grants library access until the server stops.
+The default browser opens with a separate single-use link that expires
+after two minutes. Closing the browser leaves the server running.
 
 An interactive terminal shows the logo, address, library, and stop key.
 A non-empty `NO_COLOR` or a dumb terminal disables colour.
-Redirected output uses plain text with the address on the first line.
+Redirected output contains the full private link on the first line.
 
 | Flag | Meaning |
 |---|---|

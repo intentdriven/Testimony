@@ -43,17 +43,21 @@ func Run(opts Options, banner func(address, root string) string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	host := ln.Addr().String()
+	handler, err := NewHandler(opts, host)
+	if err != nil {
+		return fmt.Errorf("create private link: %w", err)
+	}
 	srv := &http.Server{
-		Handler:           NewHandler(opts, host),
+		Handler:           handler,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second,
 	}
-	address := "http://" + host
+	address := handler.LaunchURL()
 	if _, err := fmt.Fprint(os.Stdout, banner(address, opts.Root)); err != nil {
 		return fmt.Errorf("write stdout: %w", err)
 	}
 	if !opts.NoOpen {
-		go openBrowser(ctx, address)
+		go openBrowser(ctx, handler.AutomaticLaunchURL())
 	}
 	ended := make(chan struct{})
 	go func() {
@@ -101,13 +105,18 @@ const page = `<!doctype html>
 
 type library struct {
 	opts   Options
+	access *Handler
 	speech sync.Mutex
 }
 
 // NewHandler restricts the embedded app and the session API to the local
 // origin printed at launch. No directory on disk is exposed as a file server.
-func NewHandler(opts Options, host string) http.Handler {
-	lib := &library{opts: opts}
+func NewHandler(opts Options, host string) (*Handler, error) {
+	h, err := newAccess(host)
+	if err != nil {
+		return nil, err
+	}
+	lib := &library{opts: opts, access: h}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -127,30 +136,34 @@ func NewHandler(opts Options, host string) http.Handler {
 			w.Write(data)
 		})
 	}
-	mux.HandleFunc("GET /api/speech", func(w http.ResponseWriter, r *http.Request) {
+	api := http.NewServeMux()
+	mux.HandleFunc("POST /api/unlock", h.unlock)
+	mux.Handle("/api/", h.authorize(api))
+	api.HandleFunc("GET /api/speech", func(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, lib.speechState())
 	})
-	mux.HandleFunc("GET /api/sessions", lib.list)
-	mux.HandleFunc("POST /api/sessions", lib.create)
-	mux.HandleFunc("POST /api/sessions/{id}/transcribe", lib.withSession(lib.transcribe))
-	mux.HandleFunc("GET /api/sessions/{id}/audio", lib.withSession(lib.audio))
-	mux.HandleFunc("GET /api/sessions/{id}/video", lib.withSession(lib.video))
-	mux.HandleFunc("POST /api/sample", lib.sample)
-	mux.HandleFunc("GET /api/sessions/{id}", lib.withSession(lib.detail))
-	mux.HandleFunc("GET /api/sessions/{id}/report", lib.withSession(lib.export))
-	mux.HandleFunc("GET /api/sessions/{id}/export", lib.withSession(lib.previewExport))
-	mux.HandleFunc("GET /api/sessions/{id}/archive", lib.withSession(lib.archive))
-	mux.HandleFunc("POST /api/sessions/{id}/review", lib.withSession(lib.review))
-	mux.HandleFunc("POST /api/sessions/{id}/merge", lib.withSession(lib.merge))
-	mux.HandleFunc("GET /api/sessions/{id}/analysis", lib.withSession(lib.analysis))
-	mux.HandleFunc("POST /api/sessions/{id}/findings", lib.withSession(lib.ingest))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api.HandleFunc("GET /api/sessions", lib.list)
+	api.HandleFunc("POST /api/sessions", lib.create)
+	api.HandleFunc("POST /api/sessions/{id}/transcribe", lib.withSession(lib.transcribe))
+	api.HandleFunc("GET /api/sessions/{id}/audio", lib.withSession(lib.audio))
+	api.HandleFunc("GET /api/sessions/{id}/video", lib.withSession(lib.video))
+	api.HandleFunc("POST /api/sample", lib.sample)
+	api.HandleFunc("GET /api/sessions/{id}", lib.withSession(lib.detail))
+	api.HandleFunc("GET /api/sessions/{id}/report", lib.withSession(lib.export))
+	api.HandleFunc("GET /api/sessions/{id}/export", lib.withSession(lib.previewExport))
+	api.HandleFunc("GET /api/sessions/{id}/archive", lib.withSession(lib.archive))
+	api.HandleFunc("POST /api/sessions/{id}/review", lib.withSession(lib.review))
+	api.HandleFunc("POST /api/sessions/{id}/merge", lib.withSession(lib.merge))
+	api.HandleFunc("GET /api/sessions/{id}/analysis", lib.withSession(lib.analysis))
+	api.HandleFunc("POST /api/sessions/{id}/findings", lib.withSession(lib.ingest))
+	h.serve = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := w.Header()
 		header.Set("Cache-Control", "no-store")
 		header.Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; media-src 'self' blob:")
 		header.Set("X-Content-Type-Options", "nosniff")
 		header.Set("Referrer-Policy", "no-referrer")
 		header.Set("Cross-Origin-Resource-Policy", "same-origin")
+		header.Set("Cross-Origin-Opener-Policy", "same-origin")
 		origin := r.Header.Get("Origin")
 		if r.Host != host || ((origin != "" || r.Method != "GET" && r.Method != "HEAD") && origin != "http://"+host) {
 			http.Error(w, "Open Testimony using the address in the terminal.", http.StatusForbidden)
@@ -158,6 +171,7 @@ func NewHandler(opts Options, host string) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+	return h, nil
 }
 
 // Downloads are already rendered. Supply the byte count up front to
