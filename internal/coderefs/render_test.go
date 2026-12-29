@@ -133,7 +133,7 @@ func TestIssueStepsAvoidOversizedReservation(t *testing.T) {
 			for i := 1; i < len(entries); i++ {
 				entries[i] = tc.row
 			}
-			var out strings.Builder
+			var out session.ModelDocument
 			windows, _ := prepareIssueSteps(&out, entries, findings)
 			t.Logf("reserved %d bytes for %d findings", out.Cap(), len(windows))
 			if len(windows) != len(findings) || out.Cap() > tc.max {
@@ -150,7 +150,7 @@ func TestSharedStepsKeepPerFindingCutoff(t *testing.T) {
 		{T: 1, Src: "event", Payload: map[string]any{"kind": "click", "selector": "#save"}},
 		{T: 2, Src: "event", Payload: map[string]any{"kind": "click", "selector": "#cancel"}},
 	}
-	var out strings.Builder
+	var out session.ModelDocument
 	windows, cache := prepareIssueSteps(&out, entries, []analyze.Finding{{T: 2}, {T: 1}})
 	write := func() {
 		writeSteps(&out, windows[0], cache)

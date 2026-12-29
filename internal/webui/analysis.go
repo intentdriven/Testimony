@@ -25,6 +25,10 @@ func (l *library) merge(w http.ResponseWriter, r *http.Request, dir string, m se
 
 func (l *library) analysis(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
 	request, err := analyze.EmitRequest(dir)
+	if errors.Is(err, session.ErrDocumentTooLarge) {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
 	if err != nil {
 		http.Error(w, "Cannot prepare an analysis request. Check the timeline.", 422)
 		return

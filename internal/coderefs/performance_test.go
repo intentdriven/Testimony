@@ -89,7 +89,7 @@ func BenchmarkIssueSteps(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		var got strings.Builder
+		var got session.ModelDocument
 		writeSteps(&got, stepPrefix(entries, 0), nil)
 		if got.String() != "1. Click.\n" {
 			b.Fatal(got.String())

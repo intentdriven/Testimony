@@ -61,7 +61,7 @@ func EmitRequest(dir, repo string, window float64) (string, error) {
 		return "", err
 	}
 
-	var b strings.Builder
+	var b session.ModelDocument
 	fmt.Fprintf(&b, "Testimony code-mapping rubric: %s\n\n", RubricVersion)
 
 	b.WriteString("## Stance\n\n")
@@ -170,7 +170,7 @@ func EmitRequest(dir, repo string, window float64) (string, error) {
 	b.WriteString(outputExample)
 	b.WriteString("\n```\n")
 
-	return b.String(), nil
+	return b.Result()
 }
 
 // anchorPhrase names a finding's selector and route in its prose header, so the

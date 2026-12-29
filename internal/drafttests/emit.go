@@ -58,7 +58,7 @@ func EmitRequest(dir string, window float64) (string, error) {
 		return "", err
 	}
 
-	var b strings.Builder
+	var b session.ModelDocument
 	fmt.Fprintf(&b, "Testimony regression-test drafting rubric: %s\n\n", RubricVersion)
 
 	b.WriteString("## Stance\n\n")
@@ -187,7 +187,7 @@ func EmitRequest(dir string, window float64) (string, error) {
 	b.WriteString(outputExample)
 	b.WriteString("\n```\n")
 
-	return b.String(), nil
+	return b.Result()
 }
 
 // safeOrNone applies session.SafeInline and falls back to "(none)" when the

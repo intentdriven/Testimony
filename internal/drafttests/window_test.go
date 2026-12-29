@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
 	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
@@ -22,7 +23,7 @@ func TestWindowWriterReusesSharedEntries(t *testing.T) {
 		{T: 2, Src: "event", Payload: map[string]any{"text": &count}},
 		{T: 3, Src: "event", Payload: map[string]any{"text": "last"}},
 	}
-	var out strings.Builder
+	var out session.ModelDocument
 	write := WindowWriter(&out, [][]timeline.Entry{entries[1:], nil, entries[:2]})
 	for i := 0; i < 3; i++ {
 		if err := write(i); err != nil {
@@ -45,7 +46,7 @@ func TestWindowWriterAvoidsRepeatedGrowth(t *testing.T) {
 	for i := range windows {
 		windows[i] = entries
 	}
-	var out strings.Builder
+	var out session.ModelDocument
 	write := WindowWriter(&out, windows)
 	growth := 0
 	for i := range windows {

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/intentdriven/Testimony/internal/analyze"
 	"github.com/intentdriven/Testimony/internal/session"
@@ -105,7 +104,7 @@ func WindowEstimate(windows [][]timeline.Entry, header, entry int) (size int, ma
 // slices as JSONL. Both requests can show the same event many times. Reuse
 // its rendered bytes in the growing request, keyed by position rather than
 // the optional entry ID. The caller may append to out but must not reset it.
-func WindowWriter(out *strings.Builder, windows [][]timeline.Entry) func(int) error {
+func WindowWriter(out *session.ModelDocument, windows [][]timeline.Entry) func(int) error {
 	type span struct{ start, end int }
 	var written map[*timeline.Entry]span
 	estimate, mayOverlap := WindowEstimate(windows, 256, 128)
@@ -116,6 +115,9 @@ func WindowWriter(out *strings.Builder, windows [][]timeline.Entry) func(int) er
 	return func(i int) error {
 		window := windows[i]
 		for j := range window {
+			if err := out.Err(); err != nil {
+				return err
+			}
 			e := &window[j]
 			if s, ok := written[e]; ok {
 				out.WriteString(out.String()[s.start:s.end])
@@ -132,6 +134,6 @@ func WindowWriter(out *strings.Builder, windows [][]timeline.Entry) func(int) er
 				written[e] = span{start, out.Len()}
 			}
 		}
-		return nil
+		return out.Err()
 	}
 }

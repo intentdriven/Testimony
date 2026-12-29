@@ -76,13 +76,16 @@ func Render(dir string) (string, error) {
 	sort.Slice(mapped, func(i, j int) bool {
 		return session.SafeText(mapped[i].ID) < session.SafeText(mapped[j].ID)
 	})
-	var b strings.Builder
+	var b session.ModelDocument
 	windows, descriptions := prepareIssueSteps(&b, entries, mapped)
 	fmt.Fprintf(&b, "# Issue drafts — %s\n\n", mdOrNone(man.Session))
 	fmt.Fprintf(&b, "Drafted from mapped findings in session %s (app %s, participant %s). %d of %d references accepted.\n\n",
 		codeOrNone(man.Session), codeOrNone(man.App), codeOrNone(man.Participant), countAccepted(refs, eff), len(refs))
 
 	for k, f := range mapped {
+		if b.Err() != nil {
+			return b.Result()
+		}
 		group := byFinding[session.SafeText(f.ID)]
 		sort.SliceStable(group, func(i, j int) bool { return group[i].ID < group[j].ID })
 
@@ -97,6 +100,9 @@ func Render(dir string) (string, error) {
 		b.WriteString("### Suspected files\n\n")
 		var refIDs []string
 		for _, r := range group {
+			if b.Err() != nil {
+				return b.Result()
+			}
 			st := eff[r.ID]
 			loc := session.SafeText(r.Path)
 			if r.Line > 0 {
@@ -111,10 +117,10 @@ func Render(dir string) (string, error) {
 			b.WriteString("\n")
 		}
 	}
-	return b.String(), nil
+	return b.Result()
 }
 
-func prepareIssueSteps(out *strings.Builder, entries []timeline.Entry, findings []analyze.Finding) ([][]timeline.Entry, map[*timeline.Entry]string) {
+func prepareIssueSteps(out *session.ModelDocument, entries []timeline.Entry, findings []analyze.Finding) ([][]timeline.Entry, map[*timeline.Entry]string) {
 	windows := drafttests.Windows(entries, findings, DefaultWindow)
 	for i, window := range windows {
 		windows[i] = stepPrefix(window, findings[i].T)
@@ -217,7 +223,7 @@ func anchorLine(f analyze.Finding) string {
 // carries one. Utterances are not steps; they are what the quote already
 // carries. A window with no such event yields a single line saying so, rather
 // than an empty list under a heading that promises steps.
-func writeSteps(out *strings.Builder, window []timeline.Entry, descriptions map[*timeline.Entry]string) {
+func writeSteps(out *session.ModelDocument, window []timeline.Entry, descriptions map[*timeline.Entry]string) {
 	n := 0
 	write := func(step string) {
 		n++
@@ -227,6 +233,9 @@ func writeSteps(out *strings.Builder, window []timeline.Entry, descriptions map[
 		out.WriteByte('\n')
 	}
 	for i := range window {
+		if out.Err() != nil {
+			return
+		}
 		e := &window[i]
 		if e.Src != "event" {
 			continue
