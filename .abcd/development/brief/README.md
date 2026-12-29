@@ -13,13 +13,16 @@ note is preserved as drafted in
   - [`01-purpose.md`](01-product/01-purpose.md) — what Testimony is for; the two operating modes; method grounding.
   - [`02-scope.md`](01-product/02-scope.md) — what is in and out, per phase, with current status.
   - [`03-personas.md`](01-product/03-personas.md) — Alice, Bob, and Carol.
-  - [`04-analysis.md`](01-product/04-analysis.md) — the shipped analysis layer: findings schema, rubric, plus the planned Mode B pattern library.
+  - [`04-analysis.md`](01-product/04-analysis.md) — findings, human review, codebase mapping and the limits of Mode B.
 - [`02-constraints/`](02-constraints/)
-  - [`01-platform.md`](02-constraints/01-platform.md) — macOS primary, Linux CLI-only, CI on Ubuntu.
+  - [`01-platform.md`](02-constraints/01-platform.md) — CLI and local browser on macOS and Linux, managed capture on macOS, CI on Ubuntu.
   - [`02-dependencies.md`](02-constraints/02-dependencies.md) — zero Go dependencies; external capability means a subprocess.
   - [`03-invariants.md`](02-constraints/03-invariants.md) — the one-wall-clock rule, the privacy boundary, schema discipline.
   - [`04-ethics.md`](02-constraints/04-ethics.md) — validity limits and the privacy/ethics posture.
-- [`04-surfaces/`](04-surfaces/) — one file per command: [`demo`](04-surfaces/01-demo.md), [`transcribe`](04-surfaces/02-transcribe.md), [`merge`](04-surfaces/03-merge.md), [`report`](04-surfaces/04-report.md), [`record`](04-surfaces/05-record.md), [`analyze`](04-surfaces/06-analyze.md), [`review`](04-surfaces/07-review.md), [`import`](04-surfaces/08-import.md).
+- [`04-surfaces/`](04-surfaces/) — command behaviour and design.
+  - Capture and import — [`record`](04-surfaces/05-record.md), [`demo`](04-surfaces/01-demo.md), [`transcribe`](04-surfaces/02-transcribe.md), [`import`](04-surfaces/08-import.md).
+  - Evidence and review — [`merge`](04-surfaces/03-merge.md), [`report`](04-surfaces/04-report.md), [`analyze`](04-surfaces/06-analyze.md), [`review`](04-surfaces/07-review.md), [`draft-tests`](04-surfaces/08-draft-tests.md).
+  - The [CLI reference](../../../docs/reference/cli.md) also covers [`sample`](../../../docs/reference/cli.md#testimony-sample), [`open`](../../../docs/reference/cli.md#testimony-open), [`status`](../../../docs/reference/cli.md#testimony-status), [`map code`](../../../docs/reference/cli.md#testimony-map-code), `--help` and `--version`.
 - [`05-internals/`](05-internals/)
   - [`01-packages.md`](05-internals/01-packages.md) — the package map under `internal/`.
   - [`02-schemas.md`](05-internals/02-schemas.md) — the JSON schemas of the session artefacts.

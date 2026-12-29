@@ -10,7 +10,7 @@ by a Findings section rendering `findings.jsonl` from the analysis layer
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-session` | (required) | session directory |
+| `-session` | *(inferred)* | Session directory. Omit inside a directory with a Testimony session manifest. |
 | `-window` | `2.5` | utterance↔event join window, seconds |
 
 ## Behaviour
@@ -34,4 +34,9 @@ by a Findings section rendering `findings.jsonl` from the analysis layer
   when the file exists but cannot be read, the section instead reports that
   `findings.jsonl` could not be read, without the underlying error. Neither
   case fails the command — `report` still exits `0`.
-  Report reads only derived text; it never touches media.
+  Report generation checks for regular transcript and recording files and
+  emits relative links without reading the media contents.
+- The browser's recording-only report includes the session details and
+  links when a recording exists without a timeline. The timeline section
+  marks the gap explicitly. This export leaves the session unchanged.
+  The CLI continues to require a saved timeline.

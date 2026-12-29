@@ -1,9 +1,9 @@
 # `testimony draft-tests`
 
-The regression-test drafting layer, in the same host-delegated halves as
-[`analyze`](06-analyze.md) plus a render mode. The repository's oracle is
-host-delegated: the CLI never calls a model, holds no keys, and adds no network
-dependency. So `draft-tests` first *emits* a self-contained drafting request — a
+Regression-test drafting follows the request and ingest workflow of
+[`analyze`](06-analyze.md) and adds a render mode. The drafting command
+holds no model credentials and sends no requests over the network.
+`draft-tests` first *emits* a self-contained drafting request — a
 versioned rubric, the session context, and, for each **confirmed** finding, that
 finding's record plus its event window from `timeline.jsonl` — that any agent host
 (or a human) runs to produce a JSON answer; then `draft-tests -ingest` validates
@@ -23,7 +23,7 @@ See the schemas page ([`../05-internals/02-schemas.md`](../05-internals/02-schem
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-session` | (required) | session directory |
+| `-session` | *(inferred)* | Session directory. Omit inside a directory with a Testimony session manifest. |
 | `-window` | `10` | emit mode: the event-window half-width in seconds |
 | `-out` | *(stdout)* | emit/render mode: write to `FILE` instead of stdout |
 | `-ingest` | *(off)* | ingest mode: validate the answer JSON at `FILE` (or `-` for stdin) into `tests.jsonl` |

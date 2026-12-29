@@ -1165,7 +1165,7 @@ English in prose.
   `timeline.jsonl` before running `analyze`, and keep terminal sessions short
   because the whole timeline goes into the request; and the offset-correction
   recipe, cross-referencing
-  [fix a wrong clock offset](transcribe-a-recording.md) rather than restating it
+  [fix a wrong clock offset](../../../../docs/how-to/transcribe-a-recording.md#fix-a-wrong-clock-offset)
   (`testimony import -session DIR -offset -12.4`, no `-cast` needed).
 - **`docs/README.md`** — the new how-to in the how-to list.
 - **`docs/explanation/privacy.md`** — one short paragraph in *The privacy

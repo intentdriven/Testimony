@@ -1,42 +1,29 @@
 # `testimony review`
 
-The pipeline's one human-decision verb, across both record families. `-kind
-findings` (the default) records a verdict on each candidate finding: a finding is
-born `unverified` ([`06-analyze.md`](06-analyze.md)), and review is where a person
-confirms, rejects, or marks it a duplicate. `-kind tests` records an accept / edit
-/ reject decision on each drafted regression test
-([`08-draft-tests.md`](08-draft-tests.md)). One verb rather than two is an
-architecture-shaping choice
-([ADR 0001](../../decisions/adrs/0001-one-append-primitive-and-one-review-verb.md)).
+The three record families share one review command and an append-only
+history. The latest human decision determines each proposal's status.
 
-The retained human decision is the precision measure the method stands on, so
-both families store it as a separate *appended* record — in `findings.jsonl` and
-`tests.jsonl` respectively — never by rewriting the machine record in place: the
-birth state and the full decision history both survive. Both append through the
-one shared primitive, `session.AppendRecord`; the walks and the vocabularies stay
-per-kind, because `accepted | edited | rejected` (where `edited` carries a payload
-no verdict ever does) is genuinely a different vocabulary from
-`confirmed | rejected | duplicate`.
+| Kind | File | Pending | Decisions |
+|---|---|---|---|
+| `findings` | `findings.jsonl` | unverified | confirm, reject, mark as a duplicate |
+| `tests` | `tests.jsonl` | proposed | accept, edit, reject |
+| `refs` | `refs.jsonl` | proposed | accept, reject |
 
-## Flags
+The [shared append primitive](../../decisions/adrs/0001-one-append-primitive-and-one-review-verb.md)
+retains each original proposal and the history of later decisions.
+The [CLI reference](../../../../docs/reference/cli.md#testimony-review)
+lists the flag combinations.
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `-session` | (required) | session directory |
-| `-kind` | `findings` | which record family to review: `findings` or `tests` |
-| `-finding` | *(interactive)* | non-interactive: the finding to judge (`F-NNN`), `-kind findings` only |
-| `-verdict` | *(interactive)* | non-interactive: `confirmed` \| `rejected` \| `duplicate-of-F-NNN`, `-kind findings` only |
-| `-test` | *(interactive)* | non-interactive: the draft to decide (`T-NNN`), `-kind tests` only |
-| `-decision` | *(interactive)* | non-interactive: `accepted` \| `edited` \| `rejected`, `-kind tests` only |
-| `-edit` | *(off)* | with `-decision edited`: the replacement fields as a JSON object at `FILE` (or `-` for stdin) |
+## Guided review
 
-`-finding`/`-verdict` are refused with `-kind tests`, and
-`-test`/`-decision`/`-edit` with `-kind findings`, at exit 2 — a flag that belongs
-to the other record family is a wrong invocation, not a silently ignored one.
-`review.Run` refuses the same pairings itself, so the rule is a property of the
-API rather than of one caller's invariants: a run that recorded nothing while
-exiting 0 would let a script believe the decision landed.
-`-kind findings` is byte-for-byte the findings-side behaviour described below.
+`review -guided` requires a terminal on both streams and excludes direct
+decision flags. `session.Prompt` displays the numbered choices, retains the
+single-letter shortcuts and asks for confirmation after the final target
+or edit. Back, skip, quit and end of input leave the current proposal
+untouched. Back from an edit shows the original draft. A complete line
+containing `y` or `yes` calls the same record writer as ordinary review.
+The [terminal design](../../plans/2026-12-28-terminal-interface.md)
+describes the related `status` summary.
 
 ## Behaviour — `-kind findings` (default)
 
@@ -97,16 +84,17 @@ grouped by effective status.
   accepted`): validates that the draft exists and the decision parses, appends one
   record, and prints a one-line confirmation. `-decision edited` requires
   `-edit FILE` (or `-` for stdin), a JSON object holding the replacement fields,
-  read through `session.OpenFileNoFollowRead` and decoded with
-  `DisallowUnknownFields` and the same field rules as the interactive edit. Every
+  read through `session.OpenFileNoFollowRead` and decoded by
+  `drafttests.ParseEdit` with the same field rules as the interactive edit. Every
   interactive path in this repository has a non-interactive twin; making `edited`
   the one exception would put the only lossy decision out of reach of a script or
   an agent host.
 - **The `edit` object is a closed four-field subset** (`title`, `steps`,
   `expected`, `observed`). An `edit` naming `id`, `finding`, `session`,
-  `severity`, or `rationale_quote` is a hard error, not a silently dropped key, so
-  no human edit can re-point a draft at a different finding or session; the only
-  way to change the link is to reject the draft and ingest a new one. An `edited`
+  `severity` or `rationale_quote` fails. Review cannot change the finding or
+  session. Any decision, including a rejection, blocks `draft-tests -ingest`
+  from replacing `tests.jsonl`. A [corrected link](../../../../docs/how-to/draft-regression-tests.md#4-review-the-drafts)
+  needs a separate working copy with the same session ID. An `edited`
   draft's rendered fields are the last `edited` decision's `edit` applied over the
   draft, computed at render time — the draft line is never rewritten.
 - **Under-lock target check.** `AppendDecision` re-reads the current drafts under
@@ -122,3 +110,13 @@ grouped by effective status.
 
 The accepted and edited drafts are what
 [`draft-tests -render`](08-draft-tests.md) puts in the test plan.
+
+## Behaviour — `-kind refs`
+
+The walk presents proposed references in ID order with their finding and
+anchor. With `-repo`, the walk can show nearby source lines. An unavailable
+snippet leaves the reference reviewable. A single `-ref` accepts or rejects
+a target directly. Any decision, including a rejection, blocks `map -ingest`
+from replacing `refs.jsonl`. A [corrected path](../../../../docs/how-to/map-findings-to-code.md#4-review-the-references)
+needs a separate working copy with the same session ID.
+`map -render` includes the effective decisions in its issue drafts.

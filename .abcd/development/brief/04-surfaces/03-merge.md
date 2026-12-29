@@ -9,7 +9,7 @@ alongside the manifest.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-session` | (required) | session directory |
+| `-session` | *(inferred)* | Session directory. Omit inside a directory with a Testimony session manifest. |
 
 ## Behaviour
 

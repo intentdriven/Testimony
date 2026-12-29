@@ -1,11 +1,14 @@
 # Platform
 
-- **macOS is the primary target.** Capture depends on the Mac's recording
-  affordances (ffmpeg's avfoundation backend, for both microphone and screen),
-  and the code accounts for it explicitly — e.g. `transcribe`'s device
-  auto-detection never selects CUDA on Darwin. A macOS app layer is planned to
-  wrap the CLI core.
-- **Linux is CLI-only**, by design, and stays that way.
+- **macOS is the primary target.** Only macOS supports managed microphone
+  and screen capture via `record` using ffmpeg's avfoundation backend.
+  Device auto-detection for `transcribe` excludes CUDA on Darwin.
+- **macOS and Linux** both build the same CLI with its embedded `ui`
+  command. Browser recording depends on microphone access and AudioWorklet.
+  Optional screen recording requires a compatible display capture API
+  and media recorder. The browser and CLI run on the same computer.
+  On Linux, `record` creates the session and can serve `-demo` without
+  starting either recorder.
 - **CI runs on `ubuntu-latest`** (`.github/workflows/ci.yml`), which keeps
   the core honest: everything except live capture must build, test, and run
   the sample pipeline on plain Linux with no ASR engine installed.

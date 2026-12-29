@@ -1,11 +1,10 @@
 # Analysis layer
 
-The first-pass analysis layer is shipped: [`analyze`](../04-surfaces/06-analyze.md)
-turns a merged timeline into structured findings and [`review`](../04-surfaces/07-review.md)
-records the human verdicts, with [`report`](../04-surfaces/04-report.md) rendering
-both. This file states the design; full detail is in the preserved note
-([§7–§8](../../research/2026-07-17-architecture-note.md)) and the surface pages.
-Codebase mapping, keyframes, and Mode B remain planned (below).
+[`analyze`](../04-surfaces/06-analyze.md) turns a merged timeline into
+structured findings. [`review`](../04-surfaces/07-review.md) records the
+human verdicts and [`report`](../04-surfaces/04-report.md) renders both.
+Confirmed Mode A findings can feed [test drafting](../04-surfaces/08-draft-tests.md)
+and [codebase mapping](#codebase-mapping).
 
 ## Findings
 
@@ -54,16 +53,20 @@ but frame extraction (which needs local video and a multimodal pass) is deferred
 to a later intent. Keyframes are the fallback evidence channel; transcript +
 events is cheaper, more precise, and more auditable.
 
-## Codebase mapping (planned)
+## Codebase mapping
 
-A separate, deliberately last and separable agentic step resolves each finding's
-UI anchor to code: `data-testid` selectors are grepped directly, routes map
-through the router table, component names come from DOM structure. Output is
-`code_refs` with a confidence level, plus optionally a drafted issue. (`code_refs`
-is not part of the shipped findings schema — the closed schema rejects it — and
-arrives with this step.) For CLIs the anchor is the command/flag/output text
-visible in the event stream; for native apps, accessibility identifiers or the
-keyframe.
+[`map code -repo DIR`](../../../../docs/reference/cli.md#testimony-map-code) emits a
+request for confirmed Mode A findings with a UI selector or route. The
+host uses the repository, finding and nearby events to propose source
+locations. A `data-testid` selector gives the host a stable string to look
+up. Terminal command and output text alone cannot anchor a mapping.
+
+`map -ingest` checks each proposed path against the repository and any
+line number against the file length. It writes proposals to `refs.jsonl`.
+`review -kind refs` appends human decisions to that file. `map -render`
+produces a Markdown issue draft per mapped finding with the quote,
+reproduction steps and each reference's current status. It includes
+unreviewed proposals and never files an issue.
 
 ## Mode B: the pattern library (planned)
 
