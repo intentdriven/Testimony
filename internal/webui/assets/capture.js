@@ -1,4 +1,4 @@
-import {api, closeModal, button, clock, control, el, fileField, icon, modal} from './ui.js';
+import {api, checkEvidenceSize, closeModal, button, clock, control, el, fileField, icon, modal} from './ui.js';
 import {maxVideo, recordingName, screenFormat, shareWindow, startVideo} from './screen.js';
 
 const rate = 16000;
@@ -333,6 +333,8 @@ export function capture(record, created) {
     const label = save.textContent;
     save.textContent = 'Saving…';
     try {
+      checkEvidenceSize(interactions.files[0], 'The interaction log');
+      if (!record) checkEvidenceSize(transcript.files[0], 'The transcript');
       const files = new FormData();
       const meta = {app: app.value, participant: participant.value,
         tasks: tasks.value.split('\n').map(t => t.trim()).filter(Boolean), t0_epoch_ms: started};
@@ -352,7 +354,7 @@ export function capture(record, created) {
         }
         if (interactions.files.length) {
           meta.t0_epoch_ms = Number(epoch.value);
-          if (!Number.isSafeInteger(meta.t0_epoch_ms) || meta.t0_epoch_ms < 1) {
+          if (!Number.isSafeInteger(meta.t0_epoch_ms) || meta.t0_epoch_ms < 1 || meta.t0_epoch_ms > 253402300799999) {
             throw Error('Enter the original start time from manifest.json to align the interactions.');
           }
           files.append('interactions', interactions.files[0]);

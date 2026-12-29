@@ -1301,6 +1301,54 @@ async function switchSessionChecks() {
   check(!issues.length, issues.join('. '));
 }
 
+async function uploadLimitChecks() {
+  click('welcome-import-session');
+  await waitFor(() => get('add-evidence'), 'the import dialog');
+  click('add-evidence');
+  const request = window.fetch;
+  const read = File.prototype.arrayBuffer;
+  const size = Object.getOwnPropertyDescriptor(Blob.prototype, 'size').get;
+  const issues = [];
+  let uploads = 0, decodes = 0;
+  Object.defineProperty(File.prototype, 'size', {configurable: true, get() {
+    return this.name.startsWith('large') ? 16 * 1024 * 1024 + 1 : size.call(this);
+  }});
+  File.prototype.arrayBuffer = async function() { decodes++; return read.call(this); };
+  const block = (url, opts) => {
+    if (opts?.method === 'POST') { uploads++; return Promise.resolve(new Response('unexpected upload', {status: 400})); }
+    return request(url, opts);
+  };
+  try {
+    window.fetch = block;
+    choose('audio-file', 'voice.wav', 'unreadable');
+    for (const field of ['transcript-file', 'interaction-file', 'start-ms']) {
+      choose(field === 'start-ms' ? 'interaction-file' : field, field === 'start-ms' ? 'actions.jsonl' : 'large.jsonl', '{}');
+      get('start-ms').value = field === 'start-ms' ? 253402300800000 : 1000;
+      click('save-session');
+      await waitFor(() => !get('save-session').disabled, 'the file size check');
+      const warning = document.querySelector('.form-error').innerText;
+      if (!warning.includes(field === 'start-ms' ? 'start time' : '16 MiB')) issues.push('No early warning for ' + field);
+      click(field === 'transcript-file' ? 'remove-transcript-file' : 'remove-interaction-file');
+    }
+    window.fetch = request;
+    click('remove-audio-file');
+    get('start-ms').value = 1000;
+    choose('transcript-file', 'speech.jsonl', '{"id":"utt-001","t0":0,"t1":1,"text":"Save."}');
+    click('save-session');
+    await waitFor(() => get('import-findings'), 'a transcript with findings to import');
+    window.fetch = block;
+    choose('import-findings', 'large.json', '[]');
+    await waitFor(() => !get('import-findings').disabled, 'an answer size check');
+    if (!document.querySelector('#notice').textContent.includes('16 MiB')) issues.push('No answer size warning');
+    if (uploads || decodes) issues.push(uploads + ' uploads, ' + decodes + ' audio decodes');
+  } finally {
+    window.fetch = request;
+    delete File.prototype.size;
+    File.prototype.arrayBuffer = read;
+  }
+  check(!issues.length, issues.join('. '));
+}
+
 async function exercise() {
   check(!/^#(access|launch)=/.test(location.hash), 'Access was left in the browser address');
   if (location.search === '?locked') {
@@ -1469,6 +1517,7 @@ async function exercise() {
     await checkSetupDuringTranscription();
     return retryAfterWrite('transcribe', '/transcribe', 'entry-utt-001');
   }
+  if (location.search === '?limits') return uploadLimitChecks();
   if (location.search === '?writes') return failedRefreshAfterWrite();
   if (location.search === '?scale') return denseTimeline();
   if (location.search === '?guide') return guidedSetup();

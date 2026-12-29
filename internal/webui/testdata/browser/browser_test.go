@@ -53,6 +53,7 @@ printf '%s' '{"transcription":[{"offsets":{"from":100,"to":550},"text":"Change t
 		{"1440,900", model, ""},
 		{"943,730", model, "?locked"},
 		{"1130,782", model, "?switch"},
+		{"1140,814", model, "?limits"},
 		{"390,844", model, ""},
 		{"320,640", filepath.Join(tools, "unavailable.bin"), "?setup"},
 		{"414,860", filepath.Join(tools, "other.bin"), "?guide"},

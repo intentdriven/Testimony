@@ -192,6 +192,11 @@ export function apiFetch(path, init) {
   return localFetch(path, init, access);
 }
 
+// Reject oversized evidence before decoding accompanying audio or uploading it.
+export function checkEvidenceSize(file, label) {
+  if (file?.size > 16 * 1024 * 1024) throw Error(label + ' exceeds 16 MiB. Choose a smaller file.');
+}
+
 export async function api(path, init) {
   let response;
   try {

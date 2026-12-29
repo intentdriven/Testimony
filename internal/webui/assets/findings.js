@@ -1,4 +1,4 @@
-import {api, button, clock, control, el, fileField, icon, notice, sizedSelect, select} from './ui.js';
+import {api, button, checkEvidenceSize, clock, control, el, fileField, icon, notice, sizedSelect, select} from './ui.js';
 
 const labels = {
   unverified: 'To review', confirmed: 'Confirmed', rejected: 'Rejected', duplicate: 'Duplicate',
@@ -116,6 +116,7 @@ export function findings(session, path, section, showEvidence, updateCount, chan
       if (!answer) return;
       file.disabled = true;
       try {
+        checkEvidenceSize(answer, 'The findings file');
         const data = await api(path + '/findings', {method: 'POST', body: answer});
         saved(data);
         notice('Findings ready for review.');
