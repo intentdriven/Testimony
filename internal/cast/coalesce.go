@@ -60,13 +60,18 @@ type coalescer struct {
 	dropped    int // records whose text renders empty
 	measure    func(timeline.MergedEntry) (int, error)
 
-	continued bool // this piece follows a size split on the same terminal line
-	open      bool
-	text      strings.Builder
-	enc       int   // JSON-encoded length of the pending text
-	budget    int   // encoded-text budget for the pending record
-	firstUS   int64 // cast-clock microseconds at the start of the record
-	lastUS    int64 // cast-clock microseconds of the most recent event
+	// A split line can start with blank fragments. Count them toward
+	// the timeline only if this line eventually contains output.
+	leading      []timeline.Interaction
+	leadingBytes int
+	continued    bool // an earlier piece of this line has content
+
+	open    bool
+	text    strings.Builder
+	enc     int   // JSON-encoded length of the pending text
+	budget  int   // encoded-text budget for the pending record
+	firstUS int64 // cast-clock microseconds at the start of the record
+	lastUS  int64 // cast-clock microseconds of the most recent event
 }
 
 // add appends one output event's runes to the pending record, closing and
@@ -173,16 +178,15 @@ func (c *coalescer) begin(us int64) error {
 // close finishes a record. A size split is the only boundary where
 // more bytes from this logical line follow in the next record.
 func (c *coalescer) close(more bool) error {
-	piece := more || c.continued
-	c.continued = more
 	text := c.text.String()
 	c.open = false
 	c.enc = 0
 	c.text.Reset()
-	// Only drop a complete blank line. Fragments can consist entirely
-	// of spaces or a final newline. Keep terminal escape sequences in the
-	// evidence, even when display cleanup hides an entire control sequence.
-	if !piece && session.TextRendersEmpty(text) {
+	// Keep terminal control sequences in the evidence. A blank suffix
+	// (even a lone newline) belongs to the preceding nonblank fragment.
+	blank := !c.continued && session.TextRendersEmpty(text)
+	if blank && !more {
+		c.leading, c.leadingBytes = nil, 0
 		c.dropped++
 		return nil
 	}
@@ -200,6 +204,23 @@ func (c *coalescer) close(more bool) error {
 		return fmt.Errorf("record %d encodes to a %d-byte timeline entry, over the %d-byte JSONL line limit; this is an importer bug — please report it with the cast that triggered it",
 			len(c.records)+1, n, session.MaxJSONLLine)
 	}
+	if blank {
+		c.leadingBytes += n
+		// An over-budget prefix can only be dropped with a blank line or
+		// refused with a nonblank one. No need to retain its text.
+		if c.entryBytes+c.leadingBytes <= session.MaxJSONLBytes {
+			c.leading = append(c.leading, rec)
+		} else {
+			c.leading = nil
+		}
+		return nil
+	}
+	if c.leadingBytes > 0 {
+		c.records = append(c.records, c.leading...)
+		c.entryBytes += c.leadingBytes
+		c.leading, c.leadingBytes = nil, 0
+	}
+	c.continued = more
 	c.entryBytes += n
 	c.records = append(c.records, rec)
 	return nil

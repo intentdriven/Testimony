@@ -81,6 +81,19 @@ func TestReimportSizesKeptLineAfterShorterPriorRecord(t *testing.T) {
 	}
 }
 
+func TestBlankSplitImportKeepsPriorEvidence(t *testing.T) {
+	dir := newSession(t, testT0)
+	prior := writeCast(t, `{"version":2}`, `[0,"o","Saved"]`)
+	mustRun(t, Options{SessionDir: dir, Cast: prior})
+	before := snapshot(t, dir)
+	blank := writeCast(t, `{"version":2}`, `[0,"o","`+strings.Repeat(" ", session.MaxJSONLLine)+`"]`)
+	_, err := Run(Options{SessionDir: dir, Cast: blank, Log: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "no importable output") {
+		t.Errorf("expected a blank import refusal, got %v", err)
+	}
+	assertSessionUnchanged(t, dir, before)
+}
+
 func TestImportStopsWhenOutputAloneExceedsTimelineLimit(t *testing.T) {
 	dir := newSession(t, testT0)
 	// Eight individually valid 2 MiB records exceed the file budget even

@@ -253,6 +253,39 @@ func TestCoalescerPreservesTerminalFormattingAcrossSplits(t *testing.T) {
 	}
 }
 
+func TestCoalescerDropsEntirelyBlankSplitLines(t *testing.T) {
+	c := &coalescer{t0: testT0, budget: 12}
+	for _, text := range []string{"Before\n", strings.Repeat(" ", 25) + "\n", "After\n", strings.Repeat(" ", 13)} {
+		if err := c.add(out(0, text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.flush(); err != nil {
+		t.Fatal(err)
+	}
+	plain := run(t, 0, out(0, "Before\nAfter\n"))
+	if !equalStrings(texts(c.records), texts(plain.records)) || c.entryBytes != plain.entryBytes || c.dropped != 2 {
+		t.Fatalf("blank fragments survived: %d records, %d bytes, %d drops", len(c.records), c.entryBytes, c.dropped)
+	}
+}
+
+func TestBlankPrefixAtFileLimit(t *testing.T) {
+	for _, end := range []string{"\n", "ok\n"} {
+		c := &coalescer{t0: testT0, entryBytes: session.MaxJSONLBytes, budget: 12}
+		err := c.add(out(0, strings.Repeat(" ", 42)+end))
+		if err == nil {
+			err = c.checkSize()
+		}
+		if end == "\n" {
+			if err != nil || c.entryBytes != session.MaxJSONLBytes || len(c.records) != 0 {
+				t.Errorf("blank line changed the file budget: %v", err)
+			}
+		} else if err == nil {
+			t.Error("ignored the prefix of a nonblank line at the file limit")
+		}
+	}
+}
+
 func TestCoalescerAppliesTheOffset(t *testing.T) {
 	c := run(t, -30000, out(0.000, "early\n"))
 	if len(c.records) != 1 {
