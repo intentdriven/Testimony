@@ -24,10 +24,11 @@
 
 <!-- web:intro -->
 
-Testimony is a private workspace for reviewing usability sessions. It stores
-audio, screen recordings, and transcripts on your computer and transcribes
-speech locally. Select a sentence to see the clicks and terminal output
-around it, replay the recording, or share a report with your team.
+Testimony records people thinking aloud while they use your software, and
+lines up what they said with what they clicked. Select a sentence to see the
+clicks and terminal output around it, replay the recording, or share a report
+with your team. Recordings, transcripts and speech recognition stay on your
+computer, in open files that other tools can read.
 
 <!-- /web:intro -->
 
