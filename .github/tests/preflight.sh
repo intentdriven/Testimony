@@ -33,6 +33,7 @@ steps() {
     awk -v out="$1" '
         function fail(what) { print "preflight: " FILENAME ":" FNR ": " what > "/dev/stderr"; failed = 1; exit 1 }
         /^  [a-z]/ { job = $1; block = with = 0; next }
+        /^(env|defaults):/ { fail("cannot apply this setting here: " $0) }
         job != "check:" { next }
         block && (/^          / || /^ *$/) { print substr($0, 11) > file; next }
         with && /^          / { next }
