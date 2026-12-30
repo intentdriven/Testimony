@@ -662,6 +662,15 @@ HOME="$local_home" PATH="${tools#"$work/"}:$work/detached-bin" /bin/sh "$install
 test ! -s errors || fail "retried helpers found on a relative path"
 check_path_tip separate "relative helper paths after cd" "$tools/whisper-cli" "$tools/ffmpeg" "$tools/ffprobe"
 
+# A CLI engine on PATH must not hide the existing browser engine.
+mkdir cli-helpers
+touch cli-helpers/ffmpeg cli-helpers/ffprobe cli-helpers/whisperx
+chmod +x cli-helpers/*
+HOME="$local_home" PATH="$work/cli-helpers:$work/detached-bin" /bin/sh "$installer" --yes --dir both >log 2>errors \
+    || fail "separate local browser engine"
+test ! -s errors || fail "retried a speech or media tool found locally"
+check_path_tip both "browser engine alongside whisperx" "$tools/whisper-cli"
+
 # ffprobe can live apart from ffmpeg, and the speech tool in a third directory.
 probe_home="$work/probe home"
 mkdir -p "$probe_home/.local/bin"

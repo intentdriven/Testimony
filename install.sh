@@ -535,15 +535,22 @@ install_ffmpeg_local() {
 }
 
 dep_asr() {
-    if stable_on_path whisperx || installed_in "$INSTALL_DIR" whisperx; then say "ASR: whisperx already installed"; return; fi
-    if stable_on_path whisper-cli || installed_in "$INSTALL_DIR" whisper-cli; then say "ASR: whisper.cpp already installed"; return; fi
+    if stable_on_path whisper-cli || installed_in "$INSTALL_DIR" whisper-cli; then
+        say "ASR: whisper.cpp already installed"
+        return
+    fi
+    if installed_in "$local_bin" whisper-cli; then
+        ASR_DIR=$local_bin
+        say "ASR: whisper.cpp already installed"
+        return
+    fi
+    if stable_on_path whisperx || installed_in "$INSTALL_DIR" whisperx; then
+        say "ASR: whisperx already installed"
+        return
+    fi
     if installed_in "$local_bin" whisperx; then
         ASR_DIR=$local_bin
         say "ASR: whisperx already installed"
-        return
-    elif installed_in "$local_bin" whisper-cli; then
-        ASR_DIR=$local_bin
-        say "ASR: whisper.cpp already installed"
         return
     fi
     say ""
