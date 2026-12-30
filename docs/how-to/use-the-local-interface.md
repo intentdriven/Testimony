@@ -161,9 +161,13 @@ you install the engine and model. The downloads need internet access.
 
 To use Tiny English at launch, expand **Start with a model from the
 terminal** in the setup window and copy the command for your installation.
-For [another model](transcribe-a-recording.md#whispercpp-segment-level-timestamps)
-or language, stop the server with Ctrl+C and start it again with your model
-and language code, for example `testimony open -model large-v3-turbo -language fr`.
+For speech in another language, use a
+[multilingual model](transcribe-a-recording.md#whispercpp-segment-level-timestamps).
+Tiny English can produce an English transcript even when **Speech setup**
+shows your chosen language and says **Ready to transcribe**.
+
+Stop the server with Ctrl+C and start it again with the model and language
+code. For French, use `testimony open -model large-v3-turbo -language fr`.
 Keep the same `-out DIR` when using a custom library.
 
 ## Check the evidence
