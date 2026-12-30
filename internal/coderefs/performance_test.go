@@ -115,6 +115,36 @@ func BenchmarkSnippet(b *testing.B) {
 	}
 }
 
+func TestCheckedAliasesUseOneSource(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "source"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "source", "settings.go"), []byte("one\ntwo\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("source", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := newRepoRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter := lineCounter{}
+	for _, name := range []string{"source/settings.go", "alias/settings.go"} {
+		full, clean, err := root.checkPath(name)
+		if err != nil || clean != name {
+			t.Fatalf("path %q: %q, %v", name, clean, err)
+		}
+		if n, err := counter.count(full); err != nil || n != 2 {
+			t.Fatalf("count: %d, %v", n, err)
+		}
+	}
+	if len(counter) != 1 {
+		t.Fatalf("read one resolved file under %d keys", len(counter))
+	}
+}
+
 func BenchmarkCountSourceLines(b *testing.B) {
 	path := filepath.Join(b.TempDir(), "source.txt")
 	if err := os.WriteFile(path, []byte(strings.Repeat("line of source code\n", 100)), 0600); err != nil {

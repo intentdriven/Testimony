@@ -168,12 +168,10 @@ func newRepoRoot(repo string) (repoRoot, error) {
 // symlink at the final component is refused as "not a regular file" rather than
 // followed.
 //
-// Accepted residual: the parent directory is resolved here and re-resolved by
-// the kernel when countLines or the review snippet opens the file, so a local
-// attacker who can swap a directory inside the repository for a symlink between
-// the two could point the open elsewhere. The final component is opened under
-// the no-follow guard either way; closing the parent window portably needs
-// openat-style traversal the standard library does not offer.
+// Use the checked parent for the open and the line-count cache. Changing
+// the original alias cannot redirect the read. Replacing a directory on
+// the resolved path between this check and the open remains a race. The
+// final component is always opened with the no-follow guard.
 func (root repoRoot) checkPath(raw string) (full, clean string, err error) {
 	if strings.ContainsRune(raw, 0) {
 		return "", "", errors.New("path contains a NUL byte")
@@ -213,6 +211,7 @@ func (root repoRoot) checkPath(raw string) (full, clean string, err error) {
 	if escapes(root.resolved, parent) {
 		return "", "", errors.New("path resolves outside the repository (through a symlinked directory)")
 	}
+	full = filepath.Join(parent, filepath.Base(full))
 	fi, err := os.Lstat(full)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
