@@ -191,8 +191,9 @@ the other release platforms, a version-stamp ldflags check, a full-history
   stray root markdown beyond the standard set.
 - **Privacy.** No absolute local paths, hostnames, usernames, emails,
   tokens, or private repository names in anything committed; repo-relative
-  paths only. Commits use the pinned identity in
-  `.abcd/config/identity.json` (repo-local git config matches it).
+  paths only. Commits use the identity each contributor
+  records on their own machine under `~/.abcd.noindex/` (repo-local git
+  config matches it); the repository names no one.
 - **Personas.** Examples and user stories use Alice, Bob, and Carol — never
   other names.
 - Refer to the maintainer as they/them in every artefact.

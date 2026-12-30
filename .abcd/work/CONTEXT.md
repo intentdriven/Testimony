@@ -53,8 +53,8 @@ describe the review pipeline and the local browser.
 
 - Build, test, and check commands live in `AGENTS.md` — a fresh agent
   session must be able to build and test from `AGENTS.md` alone.
-- The commit identity is pinned in `.abcd/config/identity.json` and set as
-  repo-local git config; commits must use it (no machine hostnames in
-  committed metadata).
+- Each contributor's commit identity is recorded on their own machine under
+  `~/.abcd.noindex/` and set as repo-local git config; commits must use it
+  (no machine hostnames in committed metadata).
 - Never commit or push without the maintainer asking; substantive work goes
   on a branch and PR.
