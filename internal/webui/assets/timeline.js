@@ -102,6 +102,10 @@ function actionLink(event, jump) {
   return link;
 }
 
+export function canBuildTimeline(session) {
+  return !session.merged && (session.interactions || session.transcript);
+}
+
 export function timeline(session, strip, section) {
   const entries = session.timeline;
   const showSpeaker = entries.some(e => e.src === 'speech' && e.payload.speaker &&
@@ -187,7 +191,11 @@ export function timeline(session, strip, section) {
     list.replaceChildren();
     if (!rows.length) {
       let hint = 'No matching entries.';
-      if (!entries.length) hint = session.audio ? 'Transcribe this recording to see timed speech here.' : 'No timeline entries yet.';
+      if (!entries.length) {
+        if (canBuildTimeline(session)) hint = 'Choose Build timeline to see the saved evidence.';
+        else if (session.canTranscribe) hint = 'Transcribe this recording to see timed speech here.';
+        else hint = 'No timeline entries yet.';
+      }
       list.append(el('p', 'none', hint));
       return;
     }

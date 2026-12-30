@@ -1,5 +1,5 @@
 import {api, button, closeModal, control, date, el, icon, modal, notice, select, unlockTab} from './ui.js';
-import {timeline} from './timeline.js';
+import {canBuildTimeline, timeline} from './timeline.js';
 import {findings} from './findings.js';
 
 const app = document.getElementById('app');
@@ -442,7 +442,7 @@ function workspace(s) {
     };
     updateSpeechAction();
   }
-  if (!s.merged && (s.interactions || s.transcript)) {
+  if (canBuildTimeline(s)) {
     const merge = button('merge', 'Build timeline', 'btn', async () => {
       const focused = document.activeElement === merge;
       merge.disabled = true;

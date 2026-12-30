@@ -1500,6 +1500,9 @@ async function exercise() {
   if (location.search === '?navigation') return retryAfterWrite('merge', '/merge', 'entry-ev-001');
   if (location.search === '?existing') {
     await waitFor(() => get('merge'), 'an unmerged CLI session');
+    const hint = document.querySelector('.entries .none')?.textContent;
+    check(!get('transcribe') && hint?.includes('Build timeline') && !hint.includes('Transcribe'),
+      'The empty timeline tells a user with a transcript to transcribe it again');
     const {date} = await import('./ui.js');
     for (const full of [false, true]) {
       const expected = new Date(2000).toLocaleDateString(undefined, {day:'numeric', month:full ? 'long' : 'short', year:'numeric'});

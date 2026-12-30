@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/intentdriven/Testimony/examples"
 	"github.com/intentdriven/Testimony/internal/sample"
 	"github.com/intentdriven/Testimony/internal/session"
 	"github.com/intentdriven/Testimony/internal/webui"
@@ -158,6 +159,19 @@ user_pref("ui.prefersReducedMotion", 1);
 					}
 					if err := dir.Close(); err != nil {
 						t.Fatal(err)
+					}
+					if tc.query == "?existing" && i == 1 {
+						// CLI transcription writes a transcript before the user runs merge.
+						audio, err := examples.Sample.ReadFile("sample-media/audio.wav")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(dir.Name(), session.AudioFile), audio, 0600); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(dir.Name(), session.TranscriptFile), []byte(`{"id":"utt-001","t0":0,"t1":1,"text":"Settings."}`), 0600); err != nil {
+							t.Fatal(err)
+						}
 					}
 					if err := os.WriteFile(filepath.Join(dir.Name(), session.InteractionsFile), []byte(`{"t":3500,"kind":"click","text":"Save"}`), 0600); err != nil {
 						t.Fatal(err)
