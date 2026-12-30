@@ -119,10 +119,10 @@ func readInteractionLines(path string) (priorInteractions, error) {
 		if len(raw)+1 > session.MaxJSONLLine {
 			return priorInteractions{}, fmt.Errorf("%s:%d: line exceeds %d bytes; refusing to read", path, line, session.MaxJSONLLine)
 		}
-		var probe struct {
-			Kind string `json:"kind"`
-		}
-		if json.Unmarshal(raw, &probe) == nil && probe.Kind == OutputKind {
+		// Skip large prior terminal payloads without decoding their text.
+		// Other rows normally need just one decode, for the size check.
+		probed := bytes.Contains(raw, []byte(OutputKind))
+		if probed && priorOutput(raw) {
 			prior.replaced++
 			continue
 		}
@@ -131,7 +131,15 @@ func readInteractionLines(path string) (priorInteractions, error) {
 		// blamed for it.
 		var rec timeline.Interaction
 		if json.Unmarshal(raw, &rec) == nil {
+			if rec.Kind == OutputKind { // escaped spelling
+				prior.replaced++
+				continue
+			}
 			prior.sized = append(prior.sized, rec)
+		} else if !probed && priorOutput(raw) {
+			// An unrelated field can be invalid even when kind is valid.
+			prior.replaced++
+			continue
 		}
 		// Decode before compacting because source and destination can overlap.
 		prior.kept = append(prior.kept, raw...)
@@ -140,4 +148,11 @@ func readInteractionLines(path string) (priorInteractions, error) {
 		prior.lines++
 	}
 	return prior, nil
+}
+
+func priorOutput(raw []byte) bool {
+	var probe struct {
+		Kind string `json:"kind"`
+	}
+	return json.Unmarshal(raw, &probe) == nil && probe.Kind == OutputKind
 }

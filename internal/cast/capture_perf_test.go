@@ -302,6 +302,48 @@ func TestRewriteDoesNotDecodeItsOwnRecords(t *testing.T) {
 	}
 }
 
+func TestReimportDecodesKeptInteractionsOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), session.InteractionsFile)
+	const count = 256
+	line := []byte(`{"t":1784300400000,"kind":"click","text":"Save"}`)
+	if err := os.WriteFile(path, bytes.Repeat(append(line, '\n'), count), 0600); err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(3, func() {
+		prior, err := readInteractionLines(path)
+		if err != nil || len(prior.sized) != count {
+			t.Fatalf("kept %d rows: %v", len(prior.sized), err)
+		}
+	})
+	oneDecode := testing.AllocsPerRun(3, func() {
+		for range count {
+			var rec timeline.Interaction
+			if err := json.Unmarshal(line, &rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if allocs > oneDecode+count {
+		t.Fatalf("kept records: %.0f allocations for %.0f needed by one decode", allocs, oneDecode)
+	}
+}
+
+func TestReimportRecognizesEscapedAndMalformedPriorOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), session.InteractionsFile)
+	const keep = `{"kind":"click","text":"terminal_output"}` + "\n" + `{"kind":"note","text":0}` + "\n"
+	const earlier = `{"kind":"terminal\u005foutput","text":"first"}
+{"kind":"terminal\u005foutput","text":0}
+{"kind":"terminal_output","text":0}
+`
+	if err := os.WriteFile(path, []byte(earlier+keep), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := readInteractionLines(path)
+	if err != nil || string(prior.kept) != keep || prior.replaced != 3 || len(prior.sized) != 1 {
+		t.Fatalf("incorrect replacement: %d replaced, %q kept: %v", prior.replaced, prior.kept, err)
+	}
+}
+
 func repeatedOutput(b testing.TB, n int, text string) *coalescer {
 	b.Helper()
 	c := &coalescer{t0: testT0}
