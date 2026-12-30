@@ -1301,6 +1301,56 @@ async function retryAfterWrite(action, suffix, result) {
   } finally { window.fetch = request; }
 }
 
+async function libraryReadChecks() {
+  click('explore-sample');
+  await waitFor(() => get('seek'), 'a saved session');
+  const owner = location.hash.slice(1);
+  const request = window.fetch;
+  const issues = [];
+  const pending = [];
+  window.fetch = async (url, opts) => {
+    const response = await request(url, opts);
+    if (url !== '/api/sessions' || opts?.method === 'POST') return response;
+    const data = await response.json();
+    await new Promise(resolve => pending.push({signal: opts?.signal, release: resolve}));
+    return Response.json(data);
+  };
+  try {
+    const slider = get('seek');
+    click('refresh');
+    await waitFor(() => pending.length === 1, 'a manual library scan');
+    click('open-' + owner);
+    await waitFor(() => get('seek') && get('seek') !== slider, 'navigation during a library scan');
+    if (!pending[0].signal?.aborted) issues.push('The obsolete manual library request continued');
+    pending[0].release();
+
+    location.hash = '';
+    await waitFor(() => get('explore-sample'), 'onboarding between saves');
+    const sample = get('explore-sample');
+    click('explore-sample');
+    await waitFor(() => pending.length === 2, 'the list after sample creation');
+    click('welcome-import-session');
+    await waitFor(() => get('add-evidence'), 'import while waiting for summaries');
+    click('add-evidence');
+    choose('transcript-file', 'transcript.jsonl', '{"id":"utt-001","t0":1,"t1":2,"text":"Ready."}');
+    click('save-session');
+    await waitFor(() => pending.length === 3, 'the list after import');
+    click('show-library');
+    click('open-' + owner);
+    await waitFor(() => location.hash.slice(1) === owner, 'returning to the original review');
+    pending[1].release();
+    await waitFor(() => !sample.disabled, 'applying the earlier list');
+    pending[2].release();
+    await waitFor(() => document.querySelectorAll('.session').length === 3,
+      () => [...issues, 'The newer save is missing from the library'].join('. '));
+    if (location.hash.slice(1) !== owner) issues.push('A late save changed the current session');
+  } finally {
+    window.fetch = request;
+    pending.forEach(item => item.release());
+  }
+  check(!issues.length, issues.join('. '));
+}
+
 async function switchSessionChecks() {
   await waitFor(() => get('merge'), 'the first saved session');
   const first = location.hash.slice(1);
@@ -1651,6 +1701,7 @@ async function exercise() {
   if (location.search === '?large' || location.search === '?dark') return appearanceChecks(location.search === '?large');
   checkLayout('Initial view');
   if (location.search === '?readiness') return speechReadiness();
+  if (location.search === '?library') return libraryReadChecks();
   if (location.search === '?recognized') {
     await saveMicrophoneRecording(700);
     await checkSetupDuringTranscription();

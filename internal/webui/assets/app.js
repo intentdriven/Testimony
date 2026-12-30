@@ -12,6 +12,7 @@ messages.setAttribute('role', 'status');
 messages.hidden = true;
 const narrow = matchMedia('(max-width: 56.25em)');
 let sessions = new Map();
+let libraryRequest = 0, appliedLibraryRequest = 0;
 let speech, updateSpeechAction, selected = '', player, transcribing, opening, exporting;
 const search = control('input', 'search-sessions', 'Search sessions');
 search.type = 'search';
@@ -299,23 +300,24 @@ function libraryStatus(error, savedID) {
 
 async function reload(id, push = false, existingTicket) {
   if (!speech) libraryStatus();
-  const ticket = existingTicket || beginOpening({});
-  const previous = sessions;
+  const ticket = existingTicket || beginOpening(push ? {} : {controller: new AbortController()});
+  const request = ++libraryRequest;
   const previousSpeech = speech;
   try {
-    const data = await api('sessions');
-    if (ticket !== opening) {
-      // List a completed write without reopening it or resetting a later
-      // search. A newer library response already has its own summaries.
-      if (push && previous === sessions) loadLibrary(data.sessions);
-      return;
+    const data = await api('sessions', {signal: ticket.controller?.signal});
+    if (ticket !== opening && !push) return;
+    // A completed save still needs to show up after navigation. Apply
+    // summaries in request order without changing a later selection.
+    if (request > appliedLibraryRequest) {
+      appliedLibraryRequest = request;
+      loadLibrary(data.sessions);
+      warning.textContent = data.unreadable ? data.unreadable + ' session(s) could not be read.' : '';
     }
+    if (ticket !== opening) return;
     if (!sidebar.isConnected) app.prepend(sidebar, dismiss);
-    loadLibrary(data.sessions);
     // A manual setup check can finish while the library is loading.
     if (speech === previousSpeech) setSpeech(data.speech);
-    warning.textContent = data.unreadable ? data.unreadable + ' session(s) could not be read.' : '';
-    await openSession(push || sessions.has(id) ? id : data.sessions[0]?.id || '', push, push);
+    await openSession(push || sessions.has(id) ? id : sessions.keys().next().value || '', push, push);
   } catch (e) {
     if (ticket !== opening) return;
     if (push) {
@@ -331,7 +333,7 @@ async function reload(id, push = false, existingTicket) {
 
 function beginOpening(ticket) {
   // Writes and the library refresh after a save still need to finish.
-  // Only the previous detail and its download checks are disposable.
+  // Manual scans, session details and download checks are disposable.
   opening?.controller?.abort();
   exporting?.abort();
   exporting = null;
