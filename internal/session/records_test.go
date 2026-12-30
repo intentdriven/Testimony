@@ -428,3 +428,36 @@ func TestCommitRecordsRefusesSymlink(t *testing.T) {
 		t.Fatalf("victim file rewritten through symlink: %q", b)
 	}
 }
+
+func TestBuildAppendUsesLockedFileAndChecksLimits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FindingsFile)
+	const original = "first"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	build := func(data string, failure error) error {
+		return AppendRecord(Append{
+			Path: path, Label: "decision", Kind: "verdict",
+			Build: func(current io.Reader) ([]byte, error) {
+				got, err := io.ReadAll(current)
+				if err != nil || string(got) != original {
+					t.Fatalf("unexpected locked input %q, %v", got, err)
+				}
+				return []byte(data), failure
+			},
+		})
+	}
+	refused := errors.New("changed evidence")
+	if err := build("refused", refused); !errors.Is(err, refused) {
+		t.Fatalf("refusal: %v", err)
+	}
+	if err := build(strings.Repeat("x", MaxJSONLLine), nil); err == nil || !strings.Contains(err.Error(), "line limit") {
+		t.Fatalf("built record over line limit: %v", err)
+	}
+	if err := build("next", nil); err != nil {
+		t.Fatalf("append after refusal: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "first\nnext\n" {
+		t.Errorf("unexpected framing or earlier write: %d bytes, %v", len(got), err)
+	}
+}

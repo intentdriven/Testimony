@@ -191,17 +191,47 @@ func RecordVerdict(opts Options, findings []analyze.Finding) error {
 	return session.ConfirmReview(opts.Out, describe(rec))
 }
 
-// RecordAtRevision returns the exact verdict appended to the displayed
-// history. The caller can show the resulting state without a third file read.
-func RecordAtRevision(opts Options, findings []analyze.Finding, revision string) (analyze.Verdict, error) {
-	rec, err := makeVerdict(opts, findings)
+// RecordAtRevision reads the displayed review once under the append lock.
+// Resolve stored IDs from the same history whose revision we checked. Only
+// return the updated snapshot once the append and close both succeed.
+func RecordAtRevision(opts Options, revision string) ([]analyze.Finding, []analyze.Verdict, error) {
+	if revision == "" {
+		return nil, nil, ErrStaleReview
+	}
+	var findings []analyze.Finding
+	var verdicts []analyze.Verdict
+	checked := false
+	err := session.AppendRecord(session.Append{
+		Path:  filepath.Join(opts.Dir, session.FindingsFile),
+		Kind:  "verdict",
+		Label: "verdict for " + session.SafeText(opts.Finding),
+		Build: func(current io.Reader) ([]byte, error) {
+			checked = true
+			_, fs, vs, err := analyze.ParseRecords(current, session.FindingsFile)
+			if err != nil || Revision(fs, vs) != revision {
+				return nil, ErrStaleReview
+			}
+			rec, err := makeVerdict(opts, fs)
+			if err != nil {
+				return nil, err
+			}
+			findings, verdicts = fs, append(vs, rec)
+			return json.Marshal(rec)
+		},
+	})
 	if err != nil {
-		return analyze.Verdict{}, err
+		if !checked {
+			// A write-open failure can mean either a stale session or a
+			// readable but read-only file. Preserve the distinction for
+			// the reviewer without a preliminary read on every save.
+			fs, vs, readErr := analyze.LoadFindings(opts.Dir)
+			if readErr != nil || Revision(fs, vs) != revision {
+				return nil, nil, ErrStaleReview
+			}
+		}
+		return nil, nil, err
 	}
-	if err := appendVerdict(opts.Dir, rec, findings, verdictGuard{revision: revision}); err != nil {
-		return analyze.Verdict{}, err
-	}
-	return rec, nil
+	return findings, verdicts, nil
 }
 
 func makeVerdict(opts Options, findings []analyze.Finding) (analyze.Verdict, error) {
@@ -367,7 +397,7 @@ func applyChoice(opts Options, findings []analyze.Finding, f analyze.Finding, ch
 }
 
 func record(opts Options, findings []analyze.Finding, rec analyze.Verdict) error {
-	if err := appendVerdict(opts.Dir, rec, findings, verdictGuard{pendingOnly: true}); err != nil {
+	if err := appendVerdict(opts.Dir, rec, findings, true); err != nil {
 		// Wrapped so walk can distinguish a lost verdict from a mistyped
 		// keystroke; see errPersist.
 		return fmt.Errorf("%w: %v", errPersist, err)
@@ -429,15 +459,10 @@ func ParseVerdictFlag(s string) (verdict, of string, err error) {
 // Both review paths supply the snapshot the analyst judged. Under the append
 // lock we check the identities of both the finding and any duplicate target.
 func AppendVerdict(dir string, v analyze.Verdict, snapshot []analyze.Finding) error {
-	return appendVerdict(dir, v, snapshot, verdictGuard{})
+	return appendVerdict(dir, v, snapshot, false)
 }
 
-type verdictGuard struct {
-	pendingOnly bool
-	revision    string
-}
-
-func appendVerdict(dir string, v analyze.Verdict, snapshot []analyze.Finding, guard verdictGuard) error {
+func appendVerdict(dir string, v analyze.Verdict, snapshot []analyze.Finding, pendingOnly bool) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -464,27 +489,19 @@ func appendVerdict(dir string, v analyze.Verdict, snapshot []analyze.Finding, gu
 		// takes, so the re-ingest is either already visible here (mismatch → refuse,
 		// no verdict written) or serialised after this append and then blocked by its
 		// own verdict-guard.
-		a.Verify = func(current io.Reader) error { return verifyTarget(current, v, snapshot, guard) }
+		a.Verify = func(current io.Reader) error { return verifyTarget(current, v, snapshot, pendingOnly) }
 	}
 	return session.AppendRecord(a)
 }
 
-// A browser revision covers the whole snapshot. Check it under the same
-// file lock used by CLI writers and other servers. A terminal walk checks
-// just its own target so unrelated decisions can proceed independently.
-func verifyTarget(current io.Reader, v analyze.Verdict, snapshot []analyze.Finding, guard verdictGuard) error {
+// A terminal walk checks just its own target so unrelated decisions
+// can proceed independently.
+func verifyTarget(current io.Reader, v analyze.Verdict, snapshot []analyze.Finding, pendingOnly bool) error {
 	var findings []analyze.Finding
 	var err error
-	switch {
-	case guard.revision != "":
-		var verdicts []analyze.Verdict
-		_, findings, verdicts, err = analyze.ParseRecords(current, session.FindingsFile)
-		if err != nil || Revision(findings, verdicts) != guard.revision {
-			return ErrStaleReview
-		}
-	case guard.pendingOnly:
+	if pendingOnly {
 		findings, err = analyze.ParsePendingTargets(current, session.FindingsFile, v.Finding, v.Of)
-	default:
+	} else {
 		findings, err = analyze.ParseTargets(current, session.FindingsFile, v.Finding, v.Of)
 	}
 	if err != nil {

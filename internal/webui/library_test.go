@@ -499,3 +499,27 @@ func TestBrowserReviewUsesVisibleIDsAndRecordsOriginals(t *testing.T) {
 		t.Errorf("stored review must target the original IDs, error %v", err)
 	}
 }
+
+func TestReviewMissingOrReplacedFileIsAConflict(t *testing.T) {
+	root := t.TempDir()
+	h := unlocked(t, webui.Options{Root: root}, host)
+	path := sampleSession(t, h)
+	view := fetch[workspace](t, h, "GET", path, "")
+	file := filepath.Join(root, filepath.Base(path), session.FindingsFile)
+	original := file + ".saved"
+	if err := os.Rename(file, original); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"revision":%q,"finding":"F-001","verdict":"rejected"}`, view.Revision)
+	check := func() {
+		t.Helper()
+		if w := request(h, "POST", path+"/review", body); w.Code != http.StatusConflict {
+			t.Errorf("expected a stale review, got %d", w.Code)
+		}
+	}
+	check()
+	if err := os.Symlink(original, file); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}

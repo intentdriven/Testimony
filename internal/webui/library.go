@@ -367,22 +367,17 @@ func (l *library) review(w http.ResponseWriter, r *http.Request, dir string, m s
 // The append lock belongs to the session's findings file. A slow decision
 // in one study must not hold up reviews of unrelated sessions.
 func saveReview(dir string, decision reviewDecision) (findingState, int, string) {
-	fs, vs, err := analyze.LoadFindings(dir)
-	const stale = "The findings changed. Refresh the session and check the evidence again."
-	if err != nil || decision.Revision != review.Revision(fs, vs) {
-		return findingState{}, http.StatusConflict, stale
-	}
-	rec, err := review.RecordAtRevision(review.Options{
+	fs, vs, err := review.RecordAtRevision(review.Options{
 		Dir: dir, Finding: decision.Finding, Verdict: decision.Verdict,
 		Today: time.Now().Format(time.DateOnly),
-	}, fs, decision.Revision)
+	}, decision.Revision)
 	if errors.Is(err, review.ErrStaleReview) {
-		return findingState{}, http.StatusConflict, stale
+		return findingState{}, http.StatusConflict, "The findings changed. Refresh the session and check the evidence again."
 	}
 	if err != nil {
 		return findingState{}, http.StatusBadRequest, "Could not save this verdict. Check the finding, duplicate target and write permissions."
 	}
-	return reviewState(fs, append(vs, rec)), http.StatusOK, ""
+	return reviewState(fs, vs), http.StatusOK, ""
 }
 
 func (l *library) audio(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {

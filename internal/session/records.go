@@ -129,15 +129,34 @@ func EncodeRecords[T any](file string, rows []T, label func(int) string, overLim
 // cannot drift apart; the vocabulary of each record family stays with its own
 // package.
 type Append struct {
-	Path   string                        // the file to append to
-	Record []byte                        // the encoded record, without its newline
-	Label  string                        // names the record in the line-limit error, e.g. "verdict for F-001"
-	Kind   string                        // names the record kind in the file-limit error, e.g. "verdict"
-	Verify func(current io.Reader) error // optional re-check of the file's contents, run under the lock
+	Path   string                                  // the file to append to
+	Record []byte                                  // the encoded record, without its newline
+	Label  string                                  // names the record in the line-limit error, e.g. "verdict for F-001"
+	Kind   string                                  // names the record kind in the file-limit error, e.g. "verdict"
+	Verify func(current io.Reader) error           // optional re-check of the file's contents, run under the lock
+	Build  func(current io.Reader) ([]byte, error) // instead of Record, build from the locked file before measuring
 }
 
-// AppendRecord appends a.Record as its own physical line without touching any
-// existing line.
+func (a Append) checkLine() error {
+	// Hold the record to MaxJSONLLine, the shared read-side invariant every JSONL
+	// writer respects. A record carries caller-supplied text verbatim, and in an
+	// exchanged or hand-edited file that text can be just under the scanner cap —
+	// small enough that the existing lines load, large enough that this record's
+	// own framing tips its line over it. Appending it would durably brick the
+	// human-decision history these files exist to protect: every later load would
+	// fail with "token too long".
+	//
+	// Check supplied records before opening a file so a missing file
+	// cannot mask a size error. Check built records as soon as they exist.
+	if len(a.Record)+1 > MaxJSONLLine {
+		return fmt.Errorf("%s encodes to %d bytes, over the %d-byte %s line limit",
+			a.Label, len(a.Record)+1, MaxJSONLLine, filepath.Base(a.Path))
+	}
+	return nil
+}
+
+// AppendRecord appends one line without modifying existing records.
+// A caller supplies Record or builds it from the current file under lock.
 //
 // It opens a.Path under the no-follow guard (O_APPEND|O_RDWR, so a planted
 // symlink or non-regular file is refused rather than followed or blocked on) and
@@ -148,11 +167,8 @@ type Append struct {
 // file back below B's committed record, deleting it. The lock closes that
 // window, so the length A rolls back to is the true end before A's own bytes.
 //
-// It pre-flights the record against MaxJSONLLine before the open (an unwritable
-// record is a fact about the record alone) and, under the lock, the file against
-// MaxJSONLBytes — the two read-side invariants every reader enforces, so
-// a record is never persisted that would durably brick the file it lands in —
-// runs a.Verify over the file's current contents (see Verify's own comment),
+// It checks supplied records before opening the file and built records
+// before measuring the new file size. It runs a.Verify under the lock,
 // frames the record with a leading newline when the file does not already end in
 // one, writes it, truncates back to the pre-write length on a short write, and
 // returns the Close error so a record is never reported written when its bytes
@@ -162,21 +178,10 @@ type Append struct {
 // message reads in its own vocabulary; the file is named by a.Path's base.
 func AppendRecord(a Append) error {
 	name := filepath.Base(a.Path)
-	// Hold the record to MaxJSONLLine, the shared read-side invariant every JSONL
-	// writer respects. A record carries caller-supplied text verbatim, and in an
-	// exchanged or hand-edited file that text can be just under the scanner cap —
-	// small enough that the existing lines load, large enough that this record's
-	// own framing tips its line over it. Appending it would durably brick the
-	// human-decision history these files exist to protect: every later load would
-	// fail with "token too long".
-	//
-	// Checked before the open, not after it: an unwritable record is a fact about
-	// the record alone, so the refusal must name it whether or not the file exists
-	// yet. Ordering it after the open reported a missing file — and its joined
-	// filesystem path — in place of the over-limit refusal the caller can act on.
-	if len(a.Record)+1 > MaxJSONLLine {
-		return fmt.Errorf("%s encodes to %d bytes, over the %d-byte %s line limit",
-			a.Label, len(a.Record)+1, MaxJSONLLine, name)
+	if a.Build == nil {
+		if err := a.checkLine(); err != nil {
+			return err
+		}
 	}
 	// O_RDWR rather than O_WRONLY because the record cannot be framed correctly
 	// without first reading the byte already at the end of the file.
@@ -190,6 +195,16 @@ func AppendRecord(a Append) error {
 	if err != nil {
 		f.Close()
 		return err
+	}
+	if a.Build != nil {
+		a.Record, err = a.Build(io.NewSectionReader(f, 0, info.Size()))
+		if err == nil {
+			err = a.checkLine()
+		}
+		if err != nil {
+			f.Close()
+			return err
+		}
 	}
 	addSeparator, err := checkFraming(f, info.Size(), a)
 	if err != nil {

@@ -62,15 +62,23 @@ func TestRecordVerdictRequiresDisplayedRevision(t *testing.T) {
 		Out: io.Discard, Today: browser.Today}, shown); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RecordAtRevision(browser, shown, displayed); !errors.Is(err, ErrStaleReview) {
+	if _, _, err := RecordAtRevision(browser, ""); !errors.Is(err, ErrStaleReview) {
+		t.Fatalf("missing revision: %v", err)
+	}
+	if _, _, err := RecordAtRevision(browser, displayed); !errors.Is(err, ErrStaleReview) {
 		t.Fatalf("same finding and stale verdict history: %v", err)
 	}
 	current, decisions, err := analyze.LoadFindings(dir)
 	if err != nil || len(decisions) != 1 || decisions[0].Verdict != "confirmed" {
 		t.Fatalf("conflict changed history: %+v, %v", decisions, err)
 	}
-	if _, err := RecordAtRevision(browser, current, Revision(current, decisions)); err != nil {
+	got, updated, err := RecordAtRevision(browser, Revision(current, decisions))
+	if err != nil {
 		t.Fatalf("fresh correction failed: %v", err)
+	}
+	saved, history, err := analyze.LoadFindings(dir)
+	if err != nil || len(updated) != 2 || Revision(got, updated) != Revision(saved, history) {
+		t.Errorf("returned review differs from saved history: %v", err)
 	}
 }
 
