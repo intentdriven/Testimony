@@ -30,7 +30,7 @@ func ReadAnswer(r io.Reader, field, label string) ([]json.RawMessage, string, er
 	dec := json.NewDecoder(bytes.NewReader(data))
 	var rows []json.RawMessage
 	if data[0] == '[' {
-		rows, err := readAnswerArray(dec)
+		rows, err := readAnswerArray(dec, data)
 		if err != nil {
 			return nil, "", fmt.Errorf("parse %s array: %w", label, err)
 		}
@@ -70,7 +70,7 @@ func ReadAnswer(r io.Reader, field, label string) ([]json.RawMessage, string, er
 			if rows != nil {
 				return nil, "", fmt.Errorf("parse answer: duplicate %q array", field)
 			}
-			rows, err = readAnswerArray(dec)
+			rows, err = readAnswerArray(dec, data)
 			if err != nil {
 				return nil, "", fmt.Errorf("parse %s array: %w", label, err)
 			}
@@ -79,7 +79,7 @@ func ReadAnswer(r io.Reader, field, label string) ([]json.RawMessage, string, er
 			}
 		default:
 			// Allow extra envelope metadata, as before.
-			var extra ignoredMetadata
+			var extra answerSize
 			if err := dec.Decode(&extra); err != nil {
 				return nil, "", fmt.Errorf("parse answer: %w", err)
 			}
@@ -99,7 +99,7 @@ func ReadAnswer(r io.Reader, field, label string) ([]json.RawMessage, string, er
 
 // Decode one record at a time so the decoder only buffers the largest
 // record, rather than a further copy of the entire array.
-func readAnswerArray(dec *json.Decoder) ([]json.RawMessage, error) {
+func readAnswerArray(dec *json.Decoder, data []byte) ([]json.RawMessage, error) {
 	open, err := dec.Token()
 	if err != nil || open == nil {
 		return nil, err
@@ -108,25 +108,30 @@ func readAnswerArray(dec *json.Decoder) ([]json.RawMessage, error) {
 		return nil, fmt.Errorf("expected a JSON array")
 	}
 	rows := make([]json.RawMessage, 0)
-	var row json.RawMessage
+	var size answerSize
 	for dec.More() {
 		if len(rows) == MaxAnswerRows {
 			return nil, fmt.Errorf("too many records, exceeding the limit of %d", MaxAnswerRows)
 		}
-		row = nil // each RawMessage must own its bytes
-		if err := dec.Decode(&row); err != nil {
+		if err := dec.Decode(&size); err != nil {
 			return nil, err
 		}
-		rows = append(rows, row)
+		// The decoder may reuse its buffer. Slice the owned input instead.
+		// A full slice keeps an append from overwriting a neighboring row.
+		end := int(dec.InputOffset())
+		rows = append(rows, data[end-int(size):end:end])
 	}
 	_, err = dec.Token()
 	return rows, err
 }
 
-// The decoder validates the JSON. No caller uses a copy of this value.
-type ignoredMetadata struct{}
+// The decoder supplies one validated value without surrounding whitespace.
+type answerSize int
 
-func (*ignoredMetadata) UnmarshalJSON([]byte) error { return nil }
+func (s *answerSize) UnmarshalJSON(data []byte) error {
+	*s = answerSize(len(data))
+	return nil
+}
 
 // A zero-size element keeps counting independent of list length. Reject
 // containers here, before the subsequent duplicate-key pass. Null, like
@@ -152,7 +157,7 @@ func (s *AnswerStrings) UnmarshalJSON(data []byte) error {
 	s.Values, s.OverLimit = nil, 0
 	// Commas inside strings can only overestimate the count. For a
 	// potentially large list, count actual elements using a zero-size type.
-	if bytes.Count(data, []byte(",")) >= s.Limit {
+	if commas := bytes.Count(data, []byte(",")); commas >= s.Limit {
 		var items []countedString
 		if err := json.Unmarshal(data, &items); err != nil {
 			return err
@@ -161,6 +166,9 @@ func (s *AnswerStrings) UnmarshalJSON(data []byte) error {
 			s.OverLimit = len(items)
 			return nil
 		}
+	} else if commas > 0 && data[0] == '[' {
+		// Reserve at most Limit slots for ordinary multi-item lists.
+		s.Values = make([]string, 0, commas+1)
 	}
 	return json.Unmarshal(data, &s.Values)
 }

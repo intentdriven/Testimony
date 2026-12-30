@@ -89,10 +89,8 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 	// failure in the third draft of an answer whose second one was undecodable
 	// would be reported as "draft #2" — an index into a filtered slice the
 	// operator never sees, pointing them at the wrong draft to fix.
-	var (
-		decoded []positioned
-		errs    []error
-	)
+	decoded := make([]positioned, 0, len(raws))
+	var errs []error
 	for i, raw := range raws {
 		item, derr := decodeDraft(raw, i+1)
 		if derr != nil {
@@ -152,9 +150,8 @@ func commitDrafts(dir string, records [][]byte) error {
 // encodeDrafts reports any draft whose tests.jsonl line — its JSON encoding
 // plus the newline — would exceed session.MaxJSONLLine, the shared invariant
 // every reader scans to, and also refuses an answer whose drafts would together
-// exceed session.MaxJSONLBytes once written. maxSteps and maxTitle bound two
-// fields, but nothing bounds the length of a step or the number of drafts in an
-// answer, so a set of individually valid drafts can still serialise to a
+// exceed session.MaxJSONLBytes once written. Even with bounded draft and
+// step counts, long individual steps can still produce a
 // tests.jsonl that ParseRecords refuses to read back. Both checks run before any
 // write and join the transactional error set, so an oversized answer leaves the
 // previous tests.jsonl untouched rather than bricking it. Labels come from each

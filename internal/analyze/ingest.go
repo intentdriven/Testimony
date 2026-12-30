@@ -152,10 +152,8 @@ func ingest(dir string, r io.Reader, prov Provenance, newOnly bool) ([]Finding, 
 	// failure in the third finding of an answer whose second one was undecodable
 	// would be reported as "finding #2" — an index into a filtered slice the
 	// operator never sees, pointing them at the wrong finding to fix.
-	var (
-		decoded []positioned
-		errs    []error
-	)
+	decoded := make([]positioned, 0, len(raws))
+	var errs []error
 	for i, raw := range raws {
 		item, derr := decodeFinding(raw, i+1)
 		if derr != nil {
@@ -227,11 +225,9 @@ func commitFindings(dir string, records [][]byte, newOnly bool) error {
 // encoding plus the newline WriteJSONL appends — would exceed
 // session.MaxJSONLLine, the shared invariant every reader scans to, and also
 // refuses an answer whose findings would together exceed session.MaxJSONLBytes
-// once written. maxEvidence bounds how many ids a finding may cite, but
-// nothing bounds the length of a verbatim quote or the number of findings in
-// an answer, so a set of individually valid findings can still serialise to a
-// findings.jsonl report and review (both via analyze.Load, which routes
-// through ParseRecords) refuse to read back. The two checks are not
+// once written. A bounded number of findings can still exceed the byte
+// limit because each finding can repeat a long quote. Both checks matter
+// when reopening the file in report or review. The limits are not
 // equivalent for the re-ingest guard. It checks the line limit while
 // streaming the whole file, so a prior answer over the total limit can
 // still be replaced if it contains no human decisions. Both

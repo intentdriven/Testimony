@@ -71,10 +71,8 @@ func Ingest(dir, repo string, r io.Reader) ([]Ref, error) {
 		return nil, fmt.Errorf("answer contains no references; refusing to overwrite %s", session.RefsFile)
 	}
 
-	var (
-		decoded []positioned
-		errs    []error
-	)
+	decoded := make([]positioned, 0, len(raws))
+	var errs []error
 	for i, raw := range raws {
 		p, derr := decodeRef(raw)
 		if derr != nil {
@@ -338,10 +336,8 @@ func commitRefs(dir string, records [][]byte) error {
 
 // encodeRefs reports any reference whose refs.jsonl line would exceed
 // session.MaxJSONLLine, and refuses an answer whose references would together
-// exceed session.MaxJSONLBytes once written. maxPathBytes bounds the one free
-// field, but nothing bounds the number of references in an answer, so a set of
-// individually valid references can still serialise to a refs.jsonl that
-// ParseRecords refuses to read back.
+// exceed session.MaxJSONLBytes once written. Measure the encoded rows so
+// the output always satisfies the reader's limits.
 func encodeRefs(refs []Ref, decoded []positioned) ([][]byte, []error) {
 	return session.EncodeRecords(session.RefsFile, refs,
 		func(i int) string { return refLabel(refs[i], decoded[i].at) },

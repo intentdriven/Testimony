@@ -91,6 +91,27 @@ func TestAnswerRowLimit(t *testing.T) {
 	}
 }
 
+func TestAnswerRowsShareOneBoundedInput(t *testing.T) {
+	input := "{\"tests\": [ \n" + strings.Repeat("{}, \t\n", 511) + "123 ]}"
+	allocs := testing.AllocsPerRun(3, func() {
+		rows, _, err := ReadAnswer(strings.NewReader(input), "tests", "tests")
+		if err != nil || len(rows) != 512 || string(rows[0]) != "{}" || string(rows[511]) != "123" {
+			t.Fatalf("wrong records in answer containing whitespace: %d rows, %v", len(rows), err)
+		}
+	})
+	if allocs >= 128 {
+		t.Fatalf("allocating per record: %.0f allocations for 512 rows", allocs)
+	}
+	rows, _, err := ReadAnswer(strings.NewReader(`[{},{"id":"second"}]`), "tests", "tests")
+	if err != nil || len(rows) != 2 {
+		t.Fatal("missing rows", err)
+	}
+	rows[0] = append(rows[0], "extra"...)
+	if string(rows[1]) != `{"id":"second"}` {
+		t.Fatal("appending to the first record overwrote the second")
+	}
+}
+
 func BenchmarkRejectAnswerRows(b *testing.B) {
 	input := "[" + strings.Repeat("{},", 50000) + "{}]"
 	b.ReportAllocs()
