@@ -1319,6 +1319,11 @@ async function switchSessionChecks() {
   try {
     click('open-' + second);
     await waitFor(() => resume, 'the old session request');
+    click('session-details');
+    if (document.querySelector('dialog[open]')) {
+      issues.push('Stale details could still open while a different session was loading');
+      await dismissDialog();
+    }
     const before = get('merge');
     click('open-' + first);
     await waitFor(() => get('merge') && get('merge') !== before, 'the replacement session');

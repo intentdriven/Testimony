@@ -218,6 +218,7 @@ async function showSpeechSetup(event) {
 
 let detailsDialog;
 function showDetails(s) {
+  if (opening) return;
   const d = modal('Session details');
   detailsDialog = d;
   d.addEventListener('close', () => { if (detailsDialog === d) detailsDialog = null; });
