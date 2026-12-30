@@ -499,7 +499,7 @@ function transcription(s, path, actions) {
     const focused = document.activeElement === run;
     run.replaceWith(progress, cancel);
     if (focused) cancel.focus();
-    let finished = false;
+    let finished = false, setupFailed = false;
     const requested = speech;
     try {
       const route = requested.tiny ? '/transcribe?model=tiny.en' : '/transcribe';
@@ -509,7 +509,8 @@ function transcription(s, path, actions) {
     } catch (e) {
       // A missing engine or model can make the last setup check stale.
       // Keep a later choice made while the recording was being processed.
-      if (e.status === 503 && speech === requested) {
+      setupFailed = e.status === 503;
+      if (setupFailed && speech === requested) {
         try {
           const state = await api('speech', {signal: controller.signal});
           if (speech === requested) {
@@ -535,7 +536,9 @@ function transcription(s, path, actions) {
       }
       const available = content.querySelector('[data-testid="transcribe"]');
       if (available) available.disabled = false;
-      await sessionChanged(s.id, true);
+      // A missing engine or model stops before touching the session.
+      // Keep the review position and any open export in that case.
+      if (!setupFailed) await sessionChanged(s.id, true);
       if (finished) reloadAction(cancel, s.id, wasFocused);
     }
   }, icon('logo'), 'Transcribe');

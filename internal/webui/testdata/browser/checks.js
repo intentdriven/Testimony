@@ -962,8 +962,16 @@ async function speechReadiness() {
   };
   try {
     const previous = get('seek');
-    click('transcribe');
-    await waitFor(() => get('seek') && get('seek') !== previous, 'session after failed recognition');
+    await delayed(path + '/transcribe', () => click('transcribe'), async () => {
+      click('export-report');
+      await waitFor(() => get('download-archive'), 'an export while speech starts');
+    });
+    await waitFor(() => get('setup') && !get('cancel-transcription'), 'setup after missing speech engine');
+    await waitFor(() => !document.querySelector('dialog[inert]'), 'settling the export');
+    if (get('seek') !== previous || !document.querySelector('dialog[open] [data-testid="download-archive"]')) {
+      issues.push('A missing engine reset the review or canceled Export');
+    }
+    if (document.querySelector('dialog[open]')) await dismissDialog();
     if (checks !== 1 || !get('setup') || !get('speech-setup').innerText.includes('Speech setup')) {
       issues.push('Missing engine still offered Transcribe or skipped the readiness check');
     }
