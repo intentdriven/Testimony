@@ -3,6 +3,7 @@ package session
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,24 @@ import (
 	"testing"
 	"time"
 )
+
+func TestMapPlainJSONLCancelBetweenRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rows.jsonl")
+	for _, data := range []string{"1\ninvalid\n", "1\n"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		rows, err := MapPlainJSONLContext(ctx, path, func(n *int, _ int) int {
+			cancel()
+			return *n
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) || rows != nil {
+			t.Errorf("expected cancellation without a partial result, got %v, %v", rows, err)
+		}
+	}
+}
 
 func TestCreate(t *testing.T) {
 	root := t.TempDir()

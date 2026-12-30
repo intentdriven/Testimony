@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,7 +45,12 @@ import (
 // must not be built over a file whose entry ids are ambiguous or whose src this
 // package cannot place.
 func LoadTimeline(dir string) ([]timeline.Entry, error) {
-	entries, err := timeline.ReadEntries(filepath.Join(dir, session.TimelineFile))
+	return LoadTimelineContext(context.Background(), dir)
+}
+
+// LoadTimelineContext lets a browser leave a session before the read completes.
+func LoadTimelineContext(ctx context.Context, dir string) ([]timeline.Entry, error) {
+	entries, err := timeline.ReadEntriesContext(ctx, filepath.Join(dir, session.TimelineFile))
 	if err != nil {
 		return nil, session.TimelineReadError(dir, err)
 	}
@@ -53,6 +59,9 @@ func LoadTimeline(dir string) ([]timeline.Entry, error) {
 	}
 	seen := make(entryPositions, len(entries))
 	for i, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := seen.add(e.ID, i+1); err != nil {
 			return nil, err
 		}

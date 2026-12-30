@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -38,11 +39,19 @@ func chunk(entries []timeline.Entry, _ session.Manifest) [][]timeline.Entry {
 // so that an agent given only this text can answer. Nothing in the session
 // directory is mutated.
 func EmitRequest(dir string) (string, error) {
+	return EmitRequestContext(context.Background(), dir)
+}
+
+// EmitRequestContext abandons a canceled download before building more text.
+func EmitRequestContext(ctx context.Context, dir string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	man, err := session.LoadManifest(dir)
 	if err != nil {
 		return "", err
 	}
-	entries, err := LoadTimeline(dir)
+	entries, err := LoadTimelineContext(ctx, dir)
 	if err != nil {
 		return "", err
 	}
@@ -134,6 +143,9 @@ func EmitRequest(dir string) (string, error) {
 	b.WriteString("```jsonl\n")
 	for _, ch := range chunk(entries, man) {
 		for i := range ch {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			if b.Err() != nil {
 				return b.Result()
 			}

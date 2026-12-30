@@ -202,7 +202,10 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 	data.Transcript = session.HasFile(dir, session.TranscriptFile)
 	data.Interactions = session.HasFile(dir, session.InteractionsFile)
 	hasSpeech := false
-	entries, err := analyze.LoadTimeline(dir)
+	entries, err := analyze.LoadTimelineContext(r.Context(), dir)
+	if r.Context().Err() != nil {
+		return
+	}
 	if err == nil {
 		data.Merged = true
 		for i := range entries {

@@ -5,6 +5,7 @@ package timeline
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -311,8 +312,13 @@ func (e Entry) checkSource(ordinal int) error {
 // the entry it belongs to and widens analyze's accepted finding range to
 // match.
 func ReadEntries(path string) ([]Entry, error) {
+	return ReadEntriesContext(context.Background(), path)
+}
+
+// ReadEntriesContext reads the same timeline with cancellation between rows.
+func ReadEntriesContext(ctx context.Context, path string) ([]Entry, error) {
 	var timeErr error
-	out, err := session.MapPlainJSONL(path, func(raw *rawEntry, n int) Entry {
+	out, err := session.MapPlainJSONLContext(ctx, path, func(raw *rawEntry, n int) Entry {
 		r := *raw
 		*raw = rawEntry{}
 		if timeErr == nil {

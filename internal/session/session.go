@@ -20,6 +20,7 @@ package session
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -839,21 +840,21 @@ func newLineScanner(r io.Reader, lineLimit, fileLimit, initial int) *bufio.Scann
 // ReadJSONL decodes a JSON-Lines file into a slice of T. Blank lines are
 // skipped. A missing file is an error; an empty file yields an empty slice.
 func ReadJSONL[T any](path string) ([]T, error) {
-	return readJSONL[T](path, false, nil)
+	return readJSONL[T](context.Background(), path, false, nil)
 }
 
 // ReadPlainJSONL reads plain records with no JSON or text unmarshal
 // methods, including on nested fields. A malformed row may be decoded
 // twice to preserve the diagnostic. For other types use ReadJSONL.
 func ReadPlainJSONL[T any](path string) ([]T, error) {
-	return readJSONL[T](path, true, nil)
+	return readJSONL[T](context.Background(), path, true, nil)
 }
 
 // ScanPlainJSONL reads an open source once, reusing a row for each nonblank
 // line. The callback gets the one-based record number and resets the row
 // for the next decode. The caller closes the source.
 func ScanPlainJSONL[T any](source *RecordSource, visit func(*T, int)) error {
-	_, err := decodeJSONL(source.File, source.before.Size(), true, func(row *T, n int, _, _ int64) { visit(row, n) })
+	_, err := decodeJSONL(context.Background(), source.File, source.before.Size(), true, func(row *T, n int, _, _ int64) { visit(row, n) })
 	return err
 }
 
@@ -862,8 +863,14 @@ func ScanPlainJSONL[T any](source *RecordSource, visit func(*T, int)) error {
 // an entire file in memory. Like ScanPlainJSONL, the callback receives a
 // one-based ordinal and resets the row for the next decode.
 func MapPlainJSONL[T, U any](path string, convert func(*T, int) U) ([]U, error) {
+	return MapPlainJSONLContext(context.Background(), path, convert)
+}
+
+// MapPlainJSONLContext stops between rows when a client leaves. No partial
+// slice escapes to callers on cancellation, even with a buffered next row.
+func MapPlainJSONLContext[T, U any](ctx context.Context, path string, convert func(*T, int) U) ([]U, error) {
 	var out []U
-	_, err := readJSONL(path, true, func(row *T, n int, size, sampled int64) {
+	_, err := readJSONL(ctx, path, true, func(row *T, n int, size, sampled int64) {
 		out = appendRow(out, convert(row, n), size, sampled)
 	})
 	if err != nil {
@@ -886,7 +893,10 @@ func appendRow[T any](out []T, row T, size, sampled int64) []T {
 	return append(out, row)
 }
 
-func readJSONL[T any](path string, plain bool, visit func(*T, int, int64, int64)) ([]T, error) {
+func readJSONL[T any](ctx context.Context, path string, plain bool, visit func(*T, int, int64, int64)) ([]T, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Open through the no-follow guard rather than os.Open: a session's JSONL
 	// artefacts are attacker-controllable when the session was exchanged, and a
 	// FIFO planted at one would block os.Open in open(2) for ever waiting for a
@@ -896,10 +906,10 @@ func readJSONL[T any](path string, plain bool, visit func(*T, int, int64, int64)
 		return nil, err
 	}
 	defer f.Close()
-	return decodeJSONL(f, size, plain, visit)
+	return decodeJSONL(ctx, f, size, plain, visit)
 }
 
-func decodeJSONL[T any](f *os.File, size int64, plain bool, visit func(*T, int, int64, int64)) ([]T, error) {
+func decodeJSONL[T any](ctx context.Context, f *os.File, size int64, plain bool, visit func(*T, int, int64, int64)) ([]T, error) {
 	path := f.Name()
 	var out []T
 	var dst *T
@@ -912,7 +922,13 @@ func decodeJSONL[T any](f *os.File, size int64, plain bool, visit func(*T, int, 
 	var input *bytes.Reader
 	var decoder *json.Decoder
 	line, ordinal := 0, 0
-	for sc.Scan() {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !sc.Scan() {
+			break
+		}
 		line++
 		raw := sc.Bytes()
 		sampled += int64(len(raw)) + 1
