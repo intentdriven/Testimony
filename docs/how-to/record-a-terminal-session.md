@@ -1,117 +1,144 @@
 # Record a terminal session
 
-Testimony reads a terminal recording the same way it reads a voice recording made outside the tool: you record it yourself, then hand the file over. The recorder is [asciinema](https://asciinema.org), which writes an *asciicast* file; `testimony import` normalises that file's terminal output into the session's interaction stream, on the session clock, so a spoken stumble lands beside the command that caused it.
-
-`record` is untouched by any of this. It gains no flag, starts no recorder, and ends exactly as it does for an audio-only session.
+Use [asciinema](https://asciinema.org) to record what appears in a terminal
+and `testimony import` to put that output on the same timeline as a
+participant’s narration. Testimony reads asciicast versions 2 and 3.
 
 ## Install asciinema
 
+With Homebrew, run
+
 ```sh
-brew install asciinema      # or: pipx install asciinema
+brew install asciinema
 ```
 
-Either version works. Homebrew ships the 3.x line, which writes asciicast v3; PyPI ships 2.4.0, which writes asciicast v2. `import` reads both and tells the two apart from the file's own header, so no `--output-format` flag is needed and you never have to state which format you have.
+On macOS, `testimony record` needs ffmpeg to record the microphone. On
+Linux the same command creates the session folder and exits without
+recording audio. You can still import the cast and use a separate voice
+recorder if needed.
+
+## Do not capture input
+
+Use output-only recording. Leave input capture off in your asciinema
+settings and omit any input recording flag. Input events can include
+passwords even when the terminal shows no characters.
+
+Testimony drops input events from the timeline and reports how many it
+drops. The **archived cast keeps the original bytes**, including any
+recorded input. Even an output-only recording can contain commands the
+shell repeats on screen, private paths and sensitive values. Use test data
+and close unrelated terminals before sharing your screen.
 
 ## Record the session
 
-You need two terminal windows: one for Testimony, one for the work.
-
-1. **Window one — start the session.** This is the window that owns the session directory and the narration.
+1. In the first terminal, start the session. Make a note of the session
+   directory Testimony prints.
 
    ```sh
    testimony record -app "my CLI" -participant P1 -task "Build the project and read the output"
    ```
 
-   Note the session directory it prints.
-
-2. **Window two — start the terminal recording.** This is the window where the work happens.
+2. In a second terminal, choose a fresh filename and start recording.
 
    ```sh
    asciinema rec session.cast
    ```
 
-3. **Say "session start" aloud.** The spoken marker is the cross-check for the clock (see *Fix a wrong clock offset* below), and it matters more here than for audio: an asciicast header timestamp is a whole number of seconds, so the reconstructed clock can sit up to a second away from the session anchor.
+3. If you record narration, type the following command in the recorded
+   shell. Say “session start” as you press Enter. This gives you a line
+   of output and a spoken phrase to compare later.
 
-4. **Do the work in window two, thinking aloud.** Speak into window one's recording as you go — what you expect, what surprises you, what you cannot tell from the output.
+   ```sh
+   printf 'session start\n'
+   ```
 
-5. **End the cast** the way asciinema always ends one: exit the recorded shell (`exit`, or `Ctrl-D`).
+4. Work in the second terminal. Say what you expect, what surprises you
+   and what you cannot tell from the output.
 
-6. **End the session** with `Ctrl+C` in window one.
+5. Enter `exit` in the recorded shell to finish the cast. Stop any
+   separate voice recorder. If Testimony is still recording, press
+   Ctrl+C in the first terminal. Wait for recording to finish before
+   importing the cast.
 
 ## Import the cast
 
-```sh
-testimony import -session ~/Testimony/sessions/<dir> -cast session.cast
-```
-
-`import` copies the cast into the session as `terminal.cast`, normalises its output into `interactions.jsonl`, and prints the clock offset it used and its provenance. Then finish the pipeline as usual:
+In the second terminal, replace the example path with the session
+directory from the first terminal.
 
 ```sh
-testimony transcribe -session ~/Testimony/sessions/<dir>
-testimony merge      -session ~/Testimony/sessions/<dir>
-testimony report     -session ~/Testimony/sessions/<dir>
+session="$HOME/Testimony/sessions/2026-07-17_174858"
+testimony import -session "$session" -cast session.cast
 ```
 
-Each line the terminal displayed becomes one interaction record, which the report renders beside the utterance it falls next to:
+Testimony saves `terminal.cast`, adds records with the kind
+`terminal_output` to `interactions.jsonl` and prints the time adjustment
+it uses. Keep that number for [checking alignment](#fix-a-wrong-clock-offset).
 
+If your session contains `audio.wav`, [choose a speech engine](transcribe-a-recording.md#choose-an-engine)
+and run `testimony transcribe -session "$session"`. For a separate
+recording, [pass the file with `-audio`](transcribe-a-recording.md#transcribe-an-external-recording).
+Skip transcription for a silent session.
+
+```sh
+testimony merge -session "$session"
+testimony report -session "$session"
 ```
-**[00:22] P1:** “Wait, it says the build succeeded, but there's no binary.”
-  - [00:21] terminal_output "make build"
-  - [00:22] terminal_output "build finished in 1.2s"
+
+Open `report.md` in the session folder. Terminal output appears near the
+words spoken at the time. Output outside the speech windows appears on
+its own. Testimony groups short bursts of output into lines. A pause of
+250 milliseconds, a span of one second or a size limit can split a line
+into several records.
+
+## Fix a wrong clock offset
+
+The offset is the number of seconds Testimony adds to times in the cast.
+A positive value moves output later. By default, Testimony subtracts the
+session start time from the cast’s timestamp. The cast header only gives
+whole seconds, so the result can be nearly a second out. Without a timestamp
+the default is zero.
+
+Compare the **output** of `printf` with the spoken marker in
+`timeline.jsonl`. Use the `t` values in seconds. The command you type can
+appear earlier than its output, and the report shows only whole seconds.
+
+For example, suppose `import` prints an offset of `+2.00s`. The spoken
+marker appears at 8.2 seconds and its terminal output at 9.0 seconds.
+The output is 0.8 seconds late, so subtract 0.8 from the existing offset.
+Re-import the saved cast with the new total of 1.2 seconds.
+
+```sh
+testimony import -session "$session" -offset 1.2
+testimony merge -session "$session"
+testimony report -session "$session"
 ```
 
-## Do not capture input
+The explicit offset overrides the header for this import. Supply it
+again if you repeat the import.
 
-Record output only, which is what plain `asciinema rec` does. Input capture is opt-in on both CLI lines — `--stdin` on 2.x, `--capture-input` (or `-I`) on 3.x — and the reason to leave it off is a password typed at a prompt that suppresses echo: the characters never appear on screen, so they are absent from the output stream, but input capture records them as keystrokes.
+## Keep the recording smaller
 
-`import` drops every input event it finds, under any invocation, so keystrokes cannot reach the derived text even in a cast someone else handed you. It prints how many it dropped, which is how you learn that a recorder captured them. Those keystrokes do remain in the archived `terminal.cast`, exactly as the raw voice recording remains in `audio.wav` — `import` normalises the operator's evidence rather than rewriting it.
-
-## Turn colour off
-
-Record with colour disabled:
+For programs that support it, turn off colour when you start recording.
 
 ```sh
 NO_COLOR=1 asciinema rec session.cast
 ```
 
-Some tools ignore `NO_COLOR`; `TERM=dumb` persuades most of the rest.
+Reports, model requests, and the browser omit complete
+[terminal controls](../reference/session-directory.md#interactionsjsonl)
+for colours, cursor movement, window titles, and hyperlinks. Link labels
+stay visible. The cast, interaction records, and timeline retain the
+original sequences.
 
-Escape sequences are kept verbatim in the interaction records, because a record is evidence. The report's rendering strips the escape byte itself — no terminal control sequence ever reaches `report.md` — but the printable tail of a colour sequence survives, so a coloured `ls` reads as `terminal_output "[0;34mdocs[0m"`. Recording without colour avoids the litter, and it makes the records shorter, cheaper to hand to an analysis model, and easier to search.
+## Check private details before analysis
 
-## Privacy: read the timeline before you analyse it
-
-A shell shows far more of the machine than a demo app does. Terminal output routinely carries usernames, hostnames, absolute paths, environment values, and occasionally a secret a tool prints. `testimony analyze` emits the whole timeline as part of its request, so:
-
-- **Read or redact `timeline.jsonl` before running `analyze`.** It is a small, line-oriented file; skim it the way you would a document you are about to send someone.
-- **Keep terminal sessions short.** The whole timeline goes into the request, so a verbose session makes a large one.
-- **Treat `terminal.cast` as raw local evidence**, of the same class as `audio.wav`: it holds the bytes the terminal emitted, and it never leaves your machine.
-
-See [privacy](../explanation/privacy.md) for the boundary the whole pipeline holds.
-
-## Fix a wrong clock offset
-
-`import` prints the offset it used and where it came from, for example:
-
-```
-offset: -2.00s (derived: cast header timestamp − manifest t0 (whole seconds, ±1s))
-```
-
-Three provenance forms appear:
-
-| Printed provenance | Meaning |
-|---|---|
-| `from -offset flag` | you stated the offset; it always wins |
-| `derived: cast header timestamp − manifest t0 (whole seconds, ±1s)` | taken from the cast's own header, to the nearest whole second |
-| `default 0: cast header carries no timestamp` | the cast carries no anchor, so the recording is assumed to start at the session anchor |
-
-If the report shows terminal output clearly misaligned with the speech, correct it from the spoken marker exactly as [fix a wrong clock offset](transcribe-a-recording.md#fix-a-wrong-clock-offset) describes for audio, then re-import. `-cast` is not needed the second time — the session already holds `terminal.cast`:
-
-```sh
-testimony import -session ~/Testimony/sessions/<dir> -offset -12.4
-```
-
-Re-run `testimony merge` and `testimony report` afterwards to rebuild the timeline and the report.
+Read any analysis request before sharing it. It includes the whole timeline,
+even when you are interested in a single command. A complete session ZIP
+also includes `terminal.cast`. See [Privacy](../explanation/privacy.md)
+and [Analyse a session locally](analyse-locally.md).
 
 ## One terminal recording per session
 
-A session holds one terminal recording. Importing a different cast into the same session replaces the first one's records and its `terminal.cast`, because both are identified as this importer's own. Two terminals recorded side by side belong in two sessions.
+Importing another cast replaces `terminal.cast` and all `terminal_output`
+records. Other interactions stay in the file. Use separate sessions to
+keep two casts. See the [import options](../reference/cli.md#testimony-import).

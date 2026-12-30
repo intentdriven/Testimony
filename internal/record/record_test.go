@@ -8,10 +8,8 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,9 +17,24 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/demo"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/demo"
+	"github.com/intentdriven/Testimony/internal/session"
 )
+
+func TestDevicePreflightCreatesPrivateLibrary(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	root := filepath.Join(t.TempDir(), "library")
+	if _, err := prepareDevices(root, []string{streamMicrophone}); err == nil {
+		t.Fatal("expected a missing recorder")
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("recording library permissions %o, want 700", got)
+	}
+}
 
 // --- flags ---
 
@@ -54,6 +67,21 @@ func TestResolveVideo(t *testing.T) {
 }
 
 // --- argv builders ---
+
+func TestRecorderKeepsLocalOutputNames(t *testing.T) {
+	for _, root := range []string{"-sessions", "study:evening"} {
+		for _, stream := range []string{streamMicrophone, streamScreen} {
+			file := expectedOutput(filepath.Join(root, "s1"), stream)
+			args := micArgs(file)
+			if stream == streamScreen {
+				args = screenArgs(1, file)
+			}
+			if got := args[len(args)-1]; got != "./"+file {
+				t.Errorf("%s destination %q, want explicit local path for %q", stream, got, file)
+			}
+		}
+	}
+}
 
 func TestMicArgs(t *testing.T) {
 	got := micArgs("sessions/s1/audio.wav")
@@ -475,6 +503,34 @@ func TestFinaliseOutputs(t *testing.T) {
 	}
 }
 
+func TestRunHoldsSessionLockDuringRecording(t *testing.T) {
+	orig := startRecordersFn
+	t.Cleanup(func() { startRecordersFn = orig })
+	stop := errors.New("simulated recorder failure")
+	var captured string
+	startRecordersFn = func(dir string, _ []string, _ io.Writer) ([]*liveChild, error) {
+		captured = dir
+		if lock, err := session.LockPipeline(dir); err == nil {
+			lock.Close()
+			t.Error("a second writer acquired the session during capture")
+		} else if !strings.Contains(err.Error(), "session is busy") {
+			t.Errorf("unexpected lock error: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, session.AudioFile), []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return nil, stop
+	}
+	if err := Run(Options{Out: t.TempDir(), GOOS: "darwin", Log: io.Discard}); !errors.Is(err, stop) {
+		t.Fatalf("Run: %v", err)
+	}
+	lock, err := session.LockPipeline(captured)
+	if err != nil {
+		t.Fatalf("lock after capture: %v", err)
+	}
+	lock.Close()
+}
+
 // TestRunInstallsSignalHandlerBeforeSpawning proves the interrupt handler is
 // installed before any recorder subprocess is spawned. Each recorder runs in
 // its own process group, so the terminal's Ctrl+C never reaches ffmpeg — only
@@ -745,6 +801,30 @@ func TestCtrlCDiagnosesRecorderThatSelfExitedWithPartialOutput(t *testing.T) {
 	}
 }
 
+func TestExitClassificationUsesEachWaitTime(t *testing.T) {
+	original := startupWindow
+	t.Cleanup(func() { startupWindow = original })
+
+	screen := newLiveChild(streamScreen, newFakeProc(syscall.SIGINT), &lockedBuffer{})
+	before := time.Now()
+	mic := newLiveChild(streamMicrophone, newFakeProc(syscall.SIGINT), &lockedBuffer{})
+	_ = mic.p.Signal(syscall.SIGINT)
+	<-mic.done
+
+	// The first child has already exited. Hold the second open past
+	// the window before Run can observe either one. Account for time
+	// already spent waiting for the first child on a busy machine.
+	startupWindow = time.Since(before) + time.Millisecond
+	time.Sleep(startupWindow)
+	_ = screen.p.Signal(syscall.SIGINT)
+	<-screen.done
+
+	early, startup := sampleEarlyExits([]*liveChild{mic, screen})
+	if !early[mic] || !early[screen] || !startup[mic] || startup[screen] {
+		t.Fatalf("delayed observation changed exit timing: mic at startup=%v, screen at startup=%v", startup[mic], startup[screen])
+	}
+}
+
 // TestEarlyRecorderExitTwoRecordersClassifiesStartupExitDespiteSlowDemoStop is
 // the two-recorder sibling of TestRunClassifiesStartupExitDespiteSlowStop:
 // dead's own start-up classification is sampled before stopAll/stopDemo run
@@ -889,7 +969,7 @@ func TestCheckPlainOutputRefusesSymlink(t *testing.T) {
 	dir := t.TempDir()
 
 	// The ordinary case: nothing there yet, ffmpeg creates it.
-	if err := checkPlainOutput(filepath.Join(dir, session.AudioFile)); err != nil {
+	if _, err := session.CheckOutput(filepath.Join(dir, session.AudioFile)); err != nil {
 		t.Fatalf("an absent output path must be allowed: %v", err)
 	}
 
@@ -898,7 +978,7 @@ func TestCheckPlainOutputRefusesSymlink(t *testing.T) {
 	if err := os.WriteFile(plain, []byte("previous take"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkPlainOutput(plain); err != nil {
+	if _, err := session.CheckOutput(plain); err != nil {
 		t.Fatalf("an existing regular file must be allowed: %v", err)
 	}
 
@@ -909,7 +989,7 @@ func TestCheckPlainOutputRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(outside, planted); err != nil {
 		t.Fatal(err)
 	}
-	err := checkPlainOutput(planted)
+	_, err := session.CheckOutput(planted)
 	if err == nil {
 		t.Fatal("a symlink at the recorder output path must be refused, not followed")
 	}
@@ -925,29 +1005,22 @@ func TestCheckPlainOutputRefusesSymlink(t *testing.T) {
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkPlainOutput(sub); err == nil {
+	if _, err := session.CheckOutput(sub); err == nil {
 		t.Fatal("a non-regular file at the recorder output path must be refused")
 	}
 }
 
 // TestStartRecordersRefusesSymlinkedOutput proves the guard is wired into the
 // spawn path itself: startRecorders must refuse before any ffmpeg subprocess is
-// started when a symlink sits at the audio output path. Skipped where ffmpeg is
-// absent, since startRecorders resolves the binary first.
+// started when a symlink sits at the audio output path.
 func TestStartRecordersRefusesSymlinkedOutput(t *testing.T) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not on PATH")
-	}
-	if runtime.GOOS != "darwin" {
-		t.Skip("device probing is darwin-only")
-	}
-
+	devices := captureDevices{ffmpeg: fakeFFmpeg(t, "exit 1")}
 	dir := t.TempDir()
 	if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere.wav"), filepath.Join(dir, session.AudioFile)); err != nil {
 		t.Fatal(err)
 	}
 
-	children, err := startRecorders(dir, []string{streamMicrophone}, io.Discard)
+	children, err := devices.startRecorders(dir, []string{streamMicrophone}, io.Discard)
 	if err == nil {
 		stopAll(children)
 		t.Fatal("startRecorders must refuse a symlinked audio output rather than spawn ffmpeg on it")
@@ -962,7 +1035,7 @@ func TestStartRecordersRefusesSymlinkedOutput(t *testing.T) {
 func TestNextCommands(t *testing.T) {
 	dir := "sessions/2026-07-17_153045"
 
-	withAudio := nextCommands(dir, true, true)
+	withAudio := nextCommands("testimony", dir, true, true)
 	if !strings.Contains(withAudio, dir) {
 		t.Fatalf("next commands must carry the real dir: %q", withAudio)
 	}
@@ -981,7 +1054,7 @@ func TestNextCommands(t *testing.T) {
 	// a line explaining transcribe needs audio and pointing at the two ways to
 	// get it: re-run record after granting the permission, or bring an external
 	// recording via `transcribe -audio FILE`.
-	noAudio := nextCommands(dir, false, true)
+	noAudio := nextCommands("testimony", dir, false, true)
 	if strings.Contains(noAudio, "  testimony transcribe -session "+dir+"\n") {
 		t.Fatalf("without audio.wav the bare transcribe reuse line must not be offered: %q", noAudio)
 	}
@@ -1007,7 +1080,7 @@ func TestNextCommands(t *testing.T) {
 // permission prompt to grant.
 func TestNextCommandsNoCaptureSupport(t *testing.T) {
 	dir := "sessions/2026-07-17_153045"
-	got := nextCommands(dir, false, false)
+	got := nextCommands("testimony", dir, false, false)
 	if strings.Contains(strings.ToLower(got), "granting") || strings.Contains(strings.ToLower(got), "permission") {
 		t.Fatalf("a platform with no capture support must not be told to grant a microphone permission: %q", got)
 	}
@@ -1130,13 +1203,17 @@ func TestRunStopsDemoServerThroughBoundedShutdown(t *testing.T) {
 
 	// interrupted drives the Ctrl+C branch; recorderDied drives the branch taken
 	// when a recorder exits on its own. Both must stop the server.
+	closeErr := errors.New("failed to close interaction stream")
 	cases := []struct {
 		name       string
 		interrupt  bool
 		wantErrors bool
+		closeErr   error
 	}{
 		{name: "interrupted", interrupt: true, wantErrors: false},
 		{name: "recorder died", interrupt: false, wantErrors: true},
+		{name: "demo close failed", interrupt: true, wantErrors: true, closeErr: closeErr},
+		{name: "recorder and demo close failed", wantErrors: true, closeErr: closeErr},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1161,7 +1238,7 @@ func TestRunStopsDemoServerThroughBoundedShutdown(t *testing.T) {
 				mu.Lock()
 				stopped = append(stopped, srv)
 				mu.Unlock()
-				return nil
+				return c.closeErr
 			}
 
 			var cancel context.CancelFunc
@@ -1186,14 +1263,24 @@ func TestRunStopsDemoServerThroughBoundedShutdown(t *testing.T) {
 				return []*liveChild{child}, nil
 			}
 
+			var log bytes.Buffer
 			err := Run(Options{
 				Out:         t.TempDir(),
 				Participant: "Bob",
 				Demo:        true,
 				Addr:        "127.0.0.1:8737",
 				GOOS:        "darwin",
-				Log:         io.Discard,
+				Log:         &log,
 			})
+			if c.closeErr != nil && !errors.Is(err, closeErr) {
+				t.Fatalf("missing demo shutdown error: %v", err)
+			}
+			if !strings.Contains(log.String(), "Next:") {
+				t.Fatal("shutdown errors must not hide the remaining recording instructions")
+			}
+			if !c.interrupt && (err == nil || !strings.Contains(err.Error(), streamMicrophone)) {
+				t.Fatalf("missing recorder diagnosis: %v", err)
+			}
 			if c.wantErrors && err == nil {
 				t.Fatal("a recorder exiting on its own must make Run exit non-zero")
 			}
@@ -1408,6 +1495,15 @@ func TestRunDegradesHonestly(t *testing.T) {
 	if !strings.Contains(out, "-audio") {
 		t.Fatalf("must point at the external-audio transcribe step: %q", out)
 	}
+	if strings.Contains(out, "-session DIR") {
+		t.Error("status uses a placeholder session directory alongside copyable commands")
+	}
+	_, next, ok := strings.Cut(out, "Next:")
+	audio := strings.Index(next, "testimony transcribe -session "+session.ShellPath(dir)+" -audio")
+	merge := strings.Index(next, "testimony merge")
+	if !ok || audio < 0 || merge < audio {
+		t.Errorf("empty session needs its recording before merge: %q", next)
+	}
 	// A degraded run has nothing to wait on and exits immediately, so it must
 	// not print the live-session banner, and — having no microphone to grant a
 	// permission for — must not tell the operator to go granting one.
@@ -1428,13 +1524,14 @@ func TestRunDegradesHonestly(t *testing.T) {
 // records which signal actually ended the proc, so DiedOf answers as a reaped
 // wait status would.
 type fakeProc struct {
-	mu        sync.Mutex
-	signals   []os.Signal
-	exitOn    os.Signal
-	exitDelay time.Duration
-	exit      chan struct{}
-	exitOnce  sync.Once
-	fatalSig  os.Signal
+	beforeInterrupt func()
+	mu              sync.Mutex
+	signals         []os.Signal
+	exitOn          os.Signal
+	exitDelay       time.Duration
+	exit            chan struct{}
+	exitOnce        sync.Once
+	fatalSig        os.Signal
 }
 
 func newFakeProc(exitOn os.Signal) *fakeProc {
@@ -1444,6 +1541,9 @@ func newFakeProc(exitOn os.Signal) *fakeProc {
 func (f *fakeProc) Start() error { return nil }
 
 func (f *fakeProc) Signal(s os.Signal) error {
+	if s == syscall.SIGINT && f.beforeInterrupt != nil {
+		f.beforeInterrupt()
+	}
 	f.mu.Lock()
 	f.signals = append(f.signals, s)
 	f.mu.Unlock()
@@ -1479,6 +1579,11 @@ func (f *fakeProc) sent() []os.Signal {
 	out := make([]os.Signal, len(f.signals))
 	copy(out, f.signals)
 	return out
+}
+
+// Exercise the same shutdown path with a shorter grace for one fake recorder.
+func stopChild(c *liveChild, grace time.Duration) {
+	stopRecorders([]*liveChild{c}, grace)
 }
 
 func TestStopChildCleanSIGINT(t *testing.T) {
@@ -1584,8 +1689,8 @@ func TestLockedBufferBoundsMemory(t *testing.T) {
 		t.Fatalf("test wrote %d bytes, not enough to exceed the %d retention cap", total, stderrRetain)
 	}
 	// Retained bytes are bounded regardless of how much was written.
-	if len(b.buf) > stderrRetain {
-		t.Fatalf("lockedBuffer retained %d bytes, exceeding the %d cap", len(b.buf), stderrRetain)
+	if len(b.buf.Bytes()) > stderrRetain {
+		t.Fatalf("lockedBuffer retained %d bytes, exceeding the %d cap", len(b.buf.Bytes()), stderrRetain)
 	}
 	// The tail is still available and marks the elision, so diagnostics survive.
 	tail := b.tail()
@@ -1743,5 +1848,201 @@ func TestTailsCutOnRuneBoundaries(t *testing.T) {
 	}
 	if got := lb.tail(); !utf8.ValidString(got) {
 		t.Fatalf("lockedBuffer.tail split a rune: %q...", got[:12])
+	}
+}
+
+func TestRunMissingFFmpegExplainsLocalSetup(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	err := Run(Options{GOOS: "darwin", Out: t.TempDir(), Log: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "ffmpeg") || !strings.Contains(err.Error(), "installer") || !strings.Contains(err.Error(), "local") || !strings.Contains(err.Error(), "if offered") {
+		t.Fatalf("expected a setup option without Homebrew, got %v", err)
+	}
+}
+
+// Device discovery can take seconds. The shared clock must start after it.
+func TestRunProbesBeforeStartingSessionClock(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "early")
+	ffmpeg := fakeFFmpeg(t, `
+for manifest in "$ROOT"/*/manifest.json; do
+    if [ -f "$manifest" ]; then echo early > "$MARKER"; fi
+done
+exit 1
+`)
+	t.Setenv("ROOT", root)
+	t.Setenv("MARKER", marker)
+	t.Setenv("PATH", filepath.Dir(ffmpeg))
+	err := Run(Options{GOOS: "darwin", Out: root, Log: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "no avfoundation audio input") {
+		t.Fatalf("want device probe failure, got %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("session clock already running during device discovery: %v", err)
+	}
+}
+
+func TestStopAllSignalsBothRecordersBeforeWaiting(t *testing.T) {
+	old := stopGrace
+	stopGrace = time.Second
+	t.Cleanup(func() { stopGrace = old })
+	// The audio writer can only finish once the screen writer stops.
+	audio, screen := newFakeProc(syscall.SIGKILL), newFakeProc(syscall.SIGINT)
+	mic := newLiveChild(streamMicrophone, audio, &lockedBuffer{})
+	video := newLiveChild(streamScreen, screen, &lockedBuffer{})
+	go func() {
+		<-screen.exit
+		audio.exitOnce.Do(func() { close(audio.exit) })
+	}()
+	stopAll([]*liveChild{mic, video})
+	if got := audio.sent(); !reflect.DeepEqual(got, []os.Signal{syscall.SIGINT}) {
+		t.Fatalf("audio should finish without escalation, got %v", got)
+	}
+}
+
+func TestRunDelaysEscalationUntilBothRecordersReceiveInterrupt(t *testing.T) {
+	oldNotify, oldStart, oldGrace := notifyContext, startRecordersFn, stopGrace
+	t.Cleanup(func() {
+		notifyContext, startRecordersFn, stopGrace = oldNotify, oldStart, oldGrace
+	})
+	stopGrace = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	notifyContext = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+
+	audio, screen := newFakeProc(syscall.SIGKILL), newFakeProc(syscall.SIGINT)
+	requested := make(chan struct{})
+	audio.beforeInterrupt = func() { close(requested) }
+	// Delay dispatch to the screen beyond the microphone's grace period.
+	// The microphone can finish cleanly as soon as the screen stops.
+	screen.beforeInterrupt = func() {
+		<-requested
+		select {
+		case <-audio.exit:
+			t.Error("microphone killed before the screen received its stop request")
+		case <-time.After(10 * stopGrace):
+		}
+	}
+	startRecordersFn = func(dir string, streams []string, _ io.Writer) ([]*liveChild, error) {
+		for _, stream := range streams {
+			if err := os.WriteFile(expectedOutput(dir, stream), []byte("recording"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		go func() {
+			<-screen.exit
+			audio.exitOnce.Do(func() { close(audio.exit) })
+		}()
+		cancel()
+		return []*liveChild{
+			newLiveChild(streamMicrophone, audio, &lockedBuffer{}),
+			newLiveChild(streamScreen, screen, &lockedBuffer{}),
+		}, nil
+	}
+	if err := Run(Options{Out: t.TempDir(), GOOS: "darwin", Video: true, Log: io.Discard}); err != nil {
+		t.Fatalf("expected both recordings to finish cleanly, got %v", err)
+	}
+}
+
+func TestNextCommandsQuoteSessionDirectory(t *testing.T) {
+	const dir = "Alice's User Studies/$trial"
+	for _, audio := range []bool{true, false} {
+		command := session.ShellPath("./Alice's tools/testimony")
+		next := nextCommands(command, dir, audio, true)
+		n := 0
+		for _, line := range strings.Split(next, "\n") {
+			if !strings.HasPrefix(line, "  "+command+" ") {
+				continue
+			}
+			n++
+			if !strings.Contains(line, `-session 'Alice'\''s User Studies/$trial'`) || strings.ContainsAny(line, "<>") {
+				t.Errorf("cannot paste this command into a shell: %s", line)
+			}
+		}
+		if n != 3 {
+			t.Errorf("got %d next commands", n)
+		}
+	}
+}
+
+func TestLiveDemoWithoutMicrophoneNamesExternalRecorder(t *testing.T) {
+	var out bytes.Buffer
+	printStatus(&out, nil, true, ":8737", true)
+	if !strings.Contains(out.String(), "external recorder") || !strings.Contains(out.String(), "Voice is optional") {
+		t.Fatalf("missing voice capture instructions: %q", out.String())
+	}
+}
+
+// Hold a successful listing open until we have sampled the clock, then
+// stop the simulated microphone only after it has written its output.
+func TestRunAnchorsSessionAfterSuccessfulDeviceDiscovery(t *testing.T) {
+	root := t.TempDir()
+	pipe := func(name string) *os.File {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		t.Setenv(name, path)
+		return f
+	}
+	events, resume := pipe("EVENTS"), pipe("RESUME")
+	ffmpeg := fakeFFmpeg(t, `
+if [ "$4" = "-list_devices" ]; then
+    printf '%s\n' "$DEVICES" >&2
+    printf p > "$EVENTS"
+    read -r reply < "$RESUME"
+    exit 1
+fi
+for output do :; done
+printf recording > "$output"
+printf r > "$EVENTS"
+read -r reply < "$RESUME"
+`)
+	t.Setenv("DEVICES", sampleDevices)
+	t.Setenv("PATH", filepath.Dir(ffmpeg))
+	oldNotify := notifyContext
+	t.Cleanup(func() { notifyContext = oldNotify })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	notifyContext = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+
+	var probed, recording int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		var event [1]byte
+		if _, err := io.ReadFull(events, event[:]); err != nil || event[0] != 'p' {
+			return
+		}
+		probed = time.Now().UnixMilli()
+		if _, err := resume.WriteString("go\n"); err != nil {
+			return
+		}
+		if _, err := io.ReadFull(events, event[:]); err == nil && event[0] == 'r' {
+			recording = time.Now().UnixMilli()
+		}
+	}()
+	err := Run(Options{GOOS: "darwin", Out: root, Log: io.Discard})
+	_, _ = events.WriteString("!") // Release the reader if startup failed.
+	<-done
+	if err != nil || probed == 0 || recording == 0 {
+		t.Fatalf("discovery %d, recording %d, Run error %v", probed, recording, err)
+	}
+	dirs, err := os.ReadDir(root)
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("want one session, got %v, %v", dirs, err)
+	}
+	man, err := session.LoadManifest(filepath.Join(root, dirs[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if man.T0EpochMS < probed || man.T0EpochMS > recording {
+		t.Fatalf("session epoch %d outside discovery and recording bounds [%d, %d]", man.T0EpochMS, probed, recording)
 	}
 }

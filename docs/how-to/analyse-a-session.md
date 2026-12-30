@@ -1,39 +1,42 @@
 # Analyse a session
 
-This guide covers the first-pass analysis layer: turning a merged
-`timeline.jsonl` into structured findings, then confirming or rejecting each one
-by hand. Testimony delegates the model work to an assistant of your choice —
-`analyze` never calls a model, holds no keys, and adds no network dependency. It
-emits a request, you run it, and it validates the answer.
+Turn a participant’s words and actions into findings you can check. Testimony
+prepares a request for an assistant or colleague, checks their answer against
+the timeline and records your verdicts. You choose who sees the request.
 
-Prerequisite: a session with a merged timeline. If you have only a transcript and
-interactions, run `testimony merge -session ~/Testimony/sessions/<dir>` first.
+Start with a session that includes speech. Each finding needs a quotation
+from the transcript. If you have only a recording,
+[transcribe it first](transcribe-a-recording.md).
 
-The flow is four steps: **emit** the request, **run** it with your assistant,
-**ingest** the answer, and **review** the findings — then re-render the report.
-
-## 1. Emit the analysis request
-
-`testimony analyze` writes a single, self-contained prompt: a versioned rubric
-plus the session's timeline. Send it to stdout to read it, or to a file to hand
-off:
+Work in a private folder outside the session directory. Replace the example
+path with the directory Testimony prints. Run the commands in the same terminal.
 
 ```sh
-testimony analyze -session ~/Testimony/sessions/<dir> -out request.txt
+session="$HOME/Testimony/sessions/2026-07-17_174858"
 ```
 
-The request pins a rubric version (`testimony-analysis/v1`), asks for two passes
-(segment-level coding, then session-level synthesis), and states the output
-shape. Nothing in the session directory changes.
+If you have a transcript but no `timeline.jsonl`, or you change the transcript
+or interactions, run `testimony merge -session "$session"`. This rebuilds the
+timeline from those files. Keep a copy of any independent edits first.
 
-## 2. Run it with your assistant of choice
+## 1. Prepare the analysis request
 
-Give the request to any assistant — a chat model, an agent host, or a colleague.
-Ask it to follow the instructions and return **only** the JSON answer. Save that
-answer to a file, for example `answer.json`.
+```sh
+testimony analyze -session "$session" -out request.txt
+```
 
-The expected shape is a JSON object with a `findings` array (a bare array is also
-accepted):
+Read `request.txt` before sharing it. It includes the session details and
+the full timeline, which can contain typed values or terminal output.
+For sensitive sessions, follow [Analyse a session locally](analyse-locally.md).
+
+## 2. Ask for findings
+
+Give the request to your assistant or colleague. It asks them to identify
+specific moments, then group repeated observations and assess severity.
+Ask for the JSON answer alone and save it as `answer.json`.
+
+Here is one finding from the settings example. The evidence IDs identify
+the sentence and two clicks on **Save**. Use the IDs in your own request.
 
 ```json
 {"rubric":"testimony-analysis/v1","findings":[
@@ -45,81 +48,66 @@ accepted):
 ]}
 ```
 
-## 3. Ingest the answer
+## 3. Check and save the answer
 
-Validate the answer against the findings schema and write `findings.jsonl`:
-
-```sh
-testimony analyze -session ~/Testimony/sessions/<dir> -ingest answer.json -backend cloud -model <name>
-```
-
-`-backend local|cloud` and `-model NAME` record what answered the request. Ingest
-writes that declaration as the first line of `findings.jsonl` and `report` shows
-it, so a findings file always says what produced it. Both flags are optional —
-leave them off and the record states that the backend was not recorded, and the
-run says so on stderr. Testimony records what you state and cannot verify it:
-`analyze` never calls a model. To keep the whole analysis on this machine, see
-[Analyse a session locally](analyse-locally.md).
-
-Ingest is the validation boundary, and it never trusts the model. It rejects, with
-a precise message, any finding whose evidence id is not in the timeline, whose
-quote is not spoken verbatim in a cited utterance, whose `type` or `severity` is
-out of range, whose `ui` selector or route names no real event, or that carries a
-stray field. All errors are reported at once and nothing is written until the
-whole answer is clean, so you can fix a batch in one pass. Every finding lands
-`status: unverified`, whatever the answer claimed.
-
-You can also pipe the answer straight in with `-ingest -`:
+`-ingest` checks the answer and saves it in `findings.jsonl`. Use
+`-backend cloud` for a cloud model or `-backend local` for a model running
+on your computer. Omit the flag if neither applies.
 
 ```sh
-your-assistant < request.txt | testimony analyze -session ~/Testimony/sessions/<dir> -ingest -
+testimony analyze -session "$session" -ingest answer.json -backend cloud
 ```
+
+Use `-model NAME` to record the model too. Testimony records your declaration
+in the first line of the file and shows it in the report. Without `-backend`,
+it prints a notice and records that the backend is unknown.
+
+If Testimony rejects the answer, check the IDs, quotations and spelling of
+field names. A quote must match part of a single cited speech entry
+(`utt-…`) exactly. A selector or route must occur in a timeline event.
+Correct the JSON and repeat the command. Use `-ingest -` to read JSON from
+standard input.
+
+An empty list cannot replace existing findings. A valid, non-empty answer
+replaces **all** unreviewed findings until you record the first verdict.
+After that, Testimony refuses to replace the file. Keep the session intact
+and use a separate copy of `manifest.json` and `timeline.jsonl` for an
+independent analysis.
 
 ## 4. Review the findings
 
-Each finding is a *candidate* until you judge it. `testimony review` walks the
-unverified findings and records your verdict:
+Every finding starts as `unverified`. Compare each claim with the quoted
+speech and nearby actions. In a terminal, run
 
 ```sh
-testimony review -session ~/Testimony/sessions/<dir>
+testimony review findings -session "$session" -guided
 ```
 
-For each finding it shows its id, type, severity, the clock, the participant's
-quote, and the on-screen anchor, then prompts `[c]onfirm [r]eject [d]uplicate-of
-[s]kip [q]uit`. Choosing `d` asks which finding this duplicates (`F-NNN`). Your verdict
-is *appended* to `findings.jsonl` with today's date — the original finding is
-never overwritten, so the record of what the machine proposed and what you
-decided both survive.
+Choose **Confirm**, **Reject** or **Duplicate**. For a duplicate, enter the
+ID of the finding it repeats. You can also skip a finding or quit. Guided
+review asks you to confirm before saving each decision.
 
-To record a single verdict without the interactive walk (handy in scripts):
+To change a verdict or record one directly, use the finding’s ID. For
+example, these commands confirm `F-001` and mark `F-005` as a duplicate.
 
 ```sh
-testimony review -session ~/Testimony/sessions/<dir> -finding F-001 -verdict confirmed
-testimony review -session ~/Testimony/sessions/<dir> -finding F-005 -verdict duplicate-of-F-001
+testimony review findings -session "$session" -finding F-001 -verdict confirmed
+testimony review findings -session "$session" -finding F-005 -verdict duplicate-of-F-001
 ```
 
-Interactive review needs stdin to be a character device (an interactive
-terminal is one); when it is a pipe or a redirected regular file (as in CI) it
-prints a notice and exits without blocking.
+The interactive list shows only unverified findings. Each verdict adds a
+dated entry to `findings.jsonl`. The latest verdict for a finding takes
+precedence and the file retains earlier decisions.
 
-## 5. Re-render the report
-
-Rebuild `report.md` to see the findings grouped by verdict:
+## 5. Rebuild the report
 
 ```sh
-testimony report -session ~/Testimony/sessions/<dir>
-open ~/Testimony/sessions/<dir>/report.md
+testimony report -session "$session"
+cat "$session/report.md"
 ```
 
-The Findings section opens with the provenance line — what you declared at
-ingest, or `Provenance: not recorded` for a findings file written before the
-record existed — then lists findings under **Confirmed**, **Unverified**,
-**Duplicate**, and **Rejected**, each with its quote, anchor, and — where you
-recorded one — the verdict and its date. Change a verdict at any time with
-`testimony review -session ~/Testimony/sessions/<dir> -finding F-NNN -verdict <verdict>`
-(the interactive walk offers only findings that are still unverified); the
-latest one wins, and the history is kept.
+In **Findings**, check the declared source of the analysis and the findings
+grouped by verdict. Run `report` again after changing any verdicts.
 
-For the exact field rules, see the
-[session directory reference](../reference/session-directory.md#findingsjsonl);
-for every flag, the [command-line reference](../reference/cli.md).
+See the [finding fields](../reference/session-directory.md#findingsjsonl)
+and [analysis flags](../reference/cli.md#testimony-analyze).

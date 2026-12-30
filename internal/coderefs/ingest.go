@@ -1,7 +1,6 @@
 package coderefs
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -11,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // Ingest validates the model's answer JSON from r against the reference schema
@@ -35,17 +34,18 @@ func Ingest(dir, repo string, r io.Reader) ([]Ref, error) {
 	if err != nil {
 		return nil, err
 	}
-	findings, verdicts, err := loadFindings(dir)
+	input, findings, verdicts, err := analyze.OpenFindingsForIngest(dir)
 	if err != nil {
 		return nil, err
 	}
-	mappable := eligible(findings, verdicts)
+	defer input.Close()
+	mappable, eff := analyze.ConfirmedFindings(findings, verdicts, hasAnchor)
 	// Refused before a byte of the answer is read: with no eligible finding there
 	// is nothing a reference could legally name, so every reference in the answer
 	// would fail the same rule and the operator would read a wall of errors
 	// instead of the one fact that explains them.
 	if len(mappable) == 0 {
-		return nil, noMappableFindings(dir, findings, verdicts)
+		return nil, noMappableFindings(dir, findings, eff)
 	}
 	// Keyed in SafeText form, the only form of the finding the answering agent is
 	// ever shown.
@@ -58,17 +58,7 @@ func Ingest(dir, repo string, r io.Reader) ([]Ref, error) {
 		return nil, err
 	}
 
-	// The answer is untrusted model output and -ingest reads it from stdin or a
-	// file, so cap the read: a multi-gigabyte answer must not OOM the process
-	// before validation runs.
-	data, err := io.ReadAll(io.LimitReader(r, session.MaxAnswerBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > session.MaxAnswerBytes {
-		return nil, fmt.Errorf("answer exceeds %d bytes: refusing to ingest", session.MaxAnswerBytes)
-	}
-	raws, rubric, err := parseContainer(data)
+	raws, rubric, err := session.ReadAnswer(r, "refs", "references")
 	if err != nil {
 		return nil, err
 	}
@@ -81,14 +71,9 @@ func Ingest(dir, repo string, r io.Reader) ([]Ref, error) {
 	if len(raws) == 0 {
 		return nil, fmt.Errorf("answer contains no references; refusing to overwrite %s", session.RefsFile)
 	}
-	if len(raws) > maxRefs {
-		return nil, fmt.Errorf("answer carries %d references, exceeding the limit of %d; the repository is read per reference, so the count is bounded before any is checked", len(raws), maxRefs)
-	}
 
-	var (
-		decoded []positioned
-		errs    []error
-	)
+	decoded := make([]positioned, 0, len(raws))
+	var errs []error
 	for i, raw := range raws {
 		p, derr := decodeRef(raw)
 		if derr != nil {
@@ -112,13 +97,14 @@ func Ingest(dir, repo string, r io.Reader) ([]Ref, error) {
 			refs[i].Path = p.clean
 		}
 	}
-	errs = append(errs, oversizedRefs(refs, decoded)...)
+	records, sizeErrs := encodeRefs(refs, decoded)
+	errs = append(errs, sizeErrs...)
 
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 
-	if err := commitRefs(dir, refs); err != nil {
+	if err := commitRefs(dir, input, records); err != nil {
 		return nil, err
 	}
 	return refs, nil
@@ -141,7 +127,11 @@ func newRepoRoot(repo string) (repoRoot, error) {
 	if repo == "" {
 		return repoRoot{}, errors.New("repository path must be non-empty")
 	}
-	abs, err := filepath.Abs(repo)
+	dir, err := session.ResolveDir(repo)
+	if err != nil {
+		return repoRoot{}, fmt.Errorf("repository %s: %w", repo, err)
+	}
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return repoRoot{}, fmt.Errorf("repository %s: %w", repo, err)
 	}
@@ -177,12 +167,10 @@ func newRepoRoot(repo string) (repoRoot, error) {
 // symlink at the final component is refused as "not a regular file" rather than
 // followed.
 //
-// Accepted residual: the parent directory is resolved here and re-resolved by
-// the kernel when countLines or the review snippet opens the file, so a local
-// attacker who can swap a directory inside the repository for a symlink between
-// the two could point the open elsewhere. The final component is opened under
-// the no-follow guard either way; closing the parent window portably needs
-// openat-style traversal the standard library does not offer.
+// Use the checked parent for the open and the line-count cache. Changing
+// the original alias cannot redirect the read. Replacing a directory on
+// the resolved path between this check and the open remains a race. The
+// final component is always opened with the no-follow guard.
 func (root repoRoot) checkPath(raw string) (full, clean string, err error) {
 	if strings.ContainsRune(raw, 0) {
 		return "", "", errors.New("path contains a NUL byte")
@@ -222,6 +210,7 @@ func (root repoRoot) checkPath(raw string) (full, clean string, err error) {
 	if escapes(root.resolved, parent) {
 		return "", "", errors.New("path resolves outside the repository (through a symlinked directory)")
 	}
+	full = filepath.Join(parent, filepath.Base(full))
 	fi, err := os.Lstat(full)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -255,6 +244,8 @@ func escapes(root, target string) bool {
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+var errLineCheckSize = fmt.Errorf("file exceeds %d bytes, the bound for a line check; omit line to reference the file alone", session.MaxJSONLBytes)
+
 // countLines counts the lines of the regular file at full — `\n`-terminated
 // lines plus an unterminated last line — reading at most session.MaxJSONLBytes,
 // streamed through a fixed buffer so nothing near that size is held. A file
@@ -262,20 +253,23 @@ func escapes(root, target string) bool {
 // bound is the one every session reader already scans to, and a reference into
 // a file that size can name the file without a line.
 func countLines(full string) (int, error) {
-	f, err := session.OpenFileNoFollowRead(full)
+	f, size, err := session.OpenFileNoFollowReadSize(full)
 	if err != nil {
 		return 0, err
 	}
 	defer f.Close()
-	r := bufio.NewReader(io.LimitReader(f, session.MaxJSONLBytes+1))
+	if size > session.MaxJSONLBytes {
+		return 0, errLineCheckSize
+	}
 	var (
 		n     int
 		total int64
 		last  byte = '\n'
-		buf        = make([]byte, 64*1024)
+		buf   [32 * 1024]byte
 	)
-	for {
-		k, rerr := r.Read(buf)
+	for total <= session.MaxJSONLBytes {
+		remaining := session.MaxJSONLBytes + 1 - total
+		k, rerr := f.Read(buf[:min(int64(len(buf)), remaining)])
 		if k > 0 {
 			total += int64(k)
 			n += bytes.Count(buf[:k], []byte{'\n'})
@@ -289,7 +283,7 @@ func countLines(full string) (int, error) {
 		}
 	}
 	if total > session.MaxJSONLBytes {
-		return 0, fmt.Errorf("file exceeds %d bytes, the bound for a line check; omit line to reference the file alone", session.MaxJSONLBytes)
+		return 0, errLineCheckSize
 	}
 	if last != '\n' {
 		n++
@@ -323,21 +317,14 @@ func (c lineCounter) count(full string) (int, error) {
 // analyze.commitFindings and drafttests.commitDrafts use, so a concurrent
 // `testimony review -kind refs` appending a decision cannot slip between the
 // probe and the rewrite and have its record destroyed.
-func commitRefs(dir string, refs []Ref) error {
+func commitRefs(dir string, input *session.RecordSource, records [][]byte) error {
 	path := filepath.Join(dir, session.RefsFile)
-	records := make([][]byte, 0, len(refs))
-	for _, r := range refs {
-		b, err := json.Marshal(r)
-		if err != nil {
-			return fmt.Errorf("write %s: %w", session.RefsFile, err)
-		}
-		records = append(records, b)
-	}
 	return session.CommitRecords(session.Commit{
 		Path:    path,
+		Source:  input,
 		Records: records,
 		Guard: func(current io.Reader) error {
-			held, err := holdsDecisions(current, path)
+			held, err := session.HoldsRecordKind(current, path, "decision")
 			if err != nil {
 				return err
 			}
@@ -349,97 +336,17 @@ func commitRefs(dir string, refs []Ref) error {
 	})
 }
 
-// holdsDecisions reports whether the refs.jsonl open on r already contains any
-// decision record. It scans for raw kind:"decision" lines rather than reusing
-// Load, whose decision slice is filtered to the closed enum: a hand-edited file
-// whose only decision lines carry a foreign value would otherwise slip past the
-// guard and have its human-decision records truncated by a re-ingest.
-func holdsDecisions(r io.Reader, path string) (bool, error) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), session.MaxJSONLLine)
-	for sc.Scan() {
-		raw := sc.Bytes()
-		if len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var probe struct {
-			Kind string `json:"kind"`
-		}
-		if err := json.Unmarshal(raw, &probe); err != nil {
-			return false, fmt.Errorf("%s: %w", path, err)
-		}
-		if probe.Kind == "decision" {
-			return true, nil
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
-	}
-	return false, nil
-}
-
-// oversizedRefs reports any reference whose refs.jsonl line would exceed
+// encodeRefs reports any reference whose refs.jsonl line would exceed
 // session.MaxJSONLLine, and refuses an answer whose references would together
-// exceed session.MaxJSONLBytes once written. maxPathBytes bounds the one free
-// field, but nothing bounds the number of references in an answer, so a set of
-// individually valid references can still serialise to a refs.jsonl that
-// ParseRecords refuses to read back.
-func oversizedRefs(refs []Ref, decoded []positioned) []error {
-	var errs []error
-	var total int64
-	var counted int
-	for i, r := range refs {
-		label := refLabel(r, decoded[i].at)
-		line, err := json.Marshal(r)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: cannot encode as JSON: %w", label, err))
-			continue
-		}
-		lineLen := int64(len(line) + 1)
-		if lineLen > session.MaxJSONLLine {
-			errs = append(errs, fmt.Errorf("%s: encodes to %d bytes, exceeding the %d-byte %s line limit", label, lineLen, session.MaxJSONLLine, session.RefsFile))
-			continue
-		}
-		total += lineLen
-		counted++
-	}
-	if total > session.MaxJSONLBytes {
-		errs = append(errs, fmt.Errorf("references encode to %d bytes across %d references, exceeding the %d-byte %s file limit; refusing to write a file review and render could not read back", total, counted, session.MaxJSONLBytes, session.RefsFile))
-	}
-	return errs
-}
-
-// parseContainer accepts either a top-level object with a "refs" array (the
-// preferred container, optionally carrying a "rubric") or a bare array of
-// references. It returns the raw elements and the rubric string (empty for the
-// bare-array form).
-func parseContainer(data []byte) ([]json.RawMessage, string, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return nil, "", fmt.Errorf("empty answer: expected a JSON object or array of references")
-	}
-	switch trimmed[0] {
-	case '[':
-		var arr []json.RawMessage
-		if err := json.Unmarshal(trimmed, &arr); err != nil {
-			return nil, "", fmt.Errorf("parse references array: %w", err)
-		}
-		return arr, "", nil
-	case '{':
-		var doc struct {
-			Rubric string            `json:"rubric"`
-			Refs   []json.RawMessage `json:"refs"`
-		}
-		if err := json.Unmarshal(trimmed, &doc); err != nil {
-			return nil, "", fmt.Errorf("parse answer: %w", err)
-		}
-		if doc.Refs == nil {
-			return nil, "", fmt.Errorf("answer object has no \"refs\" array")
-		}
-		return doc.Refs, doc.Rubric, nil
-	default:
-		return nil, "", fmt.Errorf("expected a JSON object or array of references")
-	}
+// exceed session.MaxJSONLBytes once written. Measure the encoded rows so
+// the output always satisfies the reader's limits.
+func encodeRefs(refs []Ref, decoded []positioned) ([][]byte, []error) {
+	return session.EncodeRecords(session.RefsFile, refs,
+		func(i int) string { return refLabel(refs[i], decoded[i].at) },
+		func(total int64, counted int) error {
+			return fmt.Errorf("references encode to %d bytes across %d references, exceeding the %d-byte %s file limit; refusing to write a file review and render could not read back", total, counted, session.MaxJSONLBytes, session.RefsFile)
+		},
+	)
 }
 
 // rawRef is how one element of the untrusted answer is decoded before it is
@@ -473,9 +380,7 @@ type positioned struct {
 // decodeRef strictly decodes one reference element.
 func decodeRef(raw json.RawMessage) (positioned, error) {
 	var rr rawRef
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rr); err != nil {
+	if err := session.DecodeAnswerRecord(raw, &rr); err != nil {
 		return positioned{}, err
 	}
 	p := positioned{ref: Ref{
@@ -508,6 +413,7 @@ func refLabel(r Ref, at int) string {
 func validate(refs []positioned, sources map[string]analyze.Finding, wantSession string, root repoRoot) []error {
 	var errs []error
 	seen := map[string]int{}
+	expectedSession := session.SafeText(wantSession)
 	lines := lineCounter{}
 
 	for i := range refs {
@@ -531,8 +437,8 @@ func validate(refs []positioned, sources map[string]analyze.Finding, wantSession
 			errs = append(errs, fmt.Errorf("%s: finding %q is not a confirmed finding with a selector or route in %s", label, r.Finding, session.FindingsFile))
 		}
 
-		if session.SafeText(r.Session) != session.SafeText(wantSession) {
-			errs = append(errs, fmt.Errorf("%s: session %q is not this session (%q in %s)", label, r.Session, wantSession, session.ManifestFile))
+		if session.SafeText(r.Session) != expectedSession {
+			errs = append(errs, fmt.Errorf("%s: session %.120q is not this session (%.120q in %s)", label, r.Session, wantSession, session.ManifestFile))
 		}
 
 		if !roleSet[r.Role] {

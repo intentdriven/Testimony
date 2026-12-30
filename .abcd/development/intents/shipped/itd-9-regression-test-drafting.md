@@ -1,5 +1,6 @@
 ---
 id: itd-9
+impact: additive
 slug: regression-test-drafting
 spec_id: spc-2609120417480624
 kind: standalone

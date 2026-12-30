@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // captureStderr runs fn with os.Stderr redirected to a pipe and returns
@@ -299,17 +299,26 @@ func TestInvalidFlagValuesExitTwo(t *testing.T) {
 	}
 }
 
-// TestUsageListsEveryFlagAndCommand pins the top-level usage text against the
-// documented invocation surface: record's -commit flag and the help command
-// are part of docs/reference/cli.md but were absent from `testimony help`.
-func TestUsageListsEveryFlagAndCommand(t *testing.T) {
-	for _, want := range []string{"-commit HASH", "testimony help",
-		"testimony draft-tests", "-window 10", "-kind findings|tests", "-decision edited -edit FILE",
-		"-backend local|cloud", "-model NAME",
-		"transcribe, import, merge, report, analyze, draft-tests,\nmap, or"} {
-		if !strings.Contains(usage, want) {
-			t.Errorf("usage text does not mention %q", want)
+func checkTopic(t *testing.T, command string, want ...string) {
+	t.Helper()
+	code, out, msg := runStatusCommand(t, append(strings.Fields(command), "--help")...)
+	if code != 0 || msg != "" {
+		t.Fatalf("%s --help: exit %d, stderr %.100q", command, code, msg)
+	}
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("%s --help omits %q", command, w)
 		}
+	}
+}
+
+func TestUsageListsEveryFlagAndCommand(t *testing.T) {
+	checkTopic(t, "record", "-commit", "-task")
+	checkTopic(t, "draft tests", "-window", "default 10", "-ingest", "-render")
+	checkTopic(t, "analyze", "-backend", "local", "cloud", "-model")
+	checkTopic(t, "review tests", "-decision", "edited", "-edit")
+	for _, cmd := range []string{"transcribe", "import", "merge", "report", "analyze", "draft tests", "map code", "review"} {
+		checkTopic(t, cmd, "Omit -session")
 	}
 }
 
@@ -703,6 +712,9 @@ func TestRefusedInvocationAnnouncesNoSession(t *testing.T) {
 		{"transcribe", "-offset", "NaN"},
 		{"import", "-offset", "NaN"},
 		{"analyze", "-out", "req.md", "-ingest", "-"},
+		{"analyze", "-out", session.ManifestFile},
+		{"draft-tests", "-out", session.TestsFile},
+		{"map", "-repo", ".", "-out", "req.md"},
 		{"review", "-finding", "F-001"},
 	}
 	for _, args := range cases {
@@ -770,7 +782,7 @@ func TestDraftTestsLoudStagingExitsOne(t *testing.T) {
 		if code != 1 {
 			t.Errorf("%v: exit %d, want 1 (runtime refusal)", args, code)
 		}
-		want := "testimony: no confirmed findings to draft tests from (1 findings: 0 confirmed, 1 unverified, 0 duplicate, 0 rejected); confirm one with `testimony review -session " + dir + "` first"
+		want := "testimony: no confirmed findings to draft tests from (1 findings: 0 confirmed, 1 unverified, 0 duplicate, 0 rejected); confirm one with `testimony review -session " + session.ShellPath(dir) + "` first"
 		if !strings.Contains(stderr, want) {
 			t.Errorf("%v: want %q on stderr, got %q", args, want, stderr)
 		}
@@ -798,7 +810,7 @@ func TestDraftTestsLoudStagingExitsOne(t *testing.T) {
 	if code != 1 {
 		t.Errorf("render with no accepted draft: exit %d, want 1", code)
 	}
-	want := "testimony: no accepted test drafts to render (1 drafts: 0 accepted, 0 edited, 1 proposed, 0 rejected); accept one with `testimony review -session " + dir2 + " -kind tests` first"
+	want := "testimony: no accepted test drafts to render (1 drafts: 0 accepted, 0 edited, 1 proposed, 0 rejected); accept one with `testimony review tests -session " + session.ShellPath(dir2) + "` first"
 	if !strings.Contains(stderr, want) {
 		t.Errorf("render refusal: want %q on stderr, got %q", want, stderr)
 	}
@@ -820,7 +832,7 @@ func TestDraftTestsHintsMissingArtefacts(t *testing.T) {
 			"no tests.jsonl to render",
 			func(t *testing.T, dir string) {},
 			func(dir string) []string { return []string{"draft-tests", "-session", dir, "-render"} },
-			"no tests.jsonl (run `testimony draft-tests -ingest` first)",
+			"no tests.jsonl (run `testimony draft tests -ingest FILE -session %s` first)",
 		},
 		{
 			"no tests.jsonl to review",
@@ -828,7 +840,7 @@ func TestDraftTestsHintsMissingArtefacts(t *testing.T) {
 			func(dir string) []string {
 				return []string{"review", "-session", dir, "-kind", "tests", "-test", "T-001", "-decision", "accepted"}
 			},
-			"no tests.jsonl (run `testimony draft-tests -ingest` first)",
+			"no tests.jsonl (run `testimony draft tests -ingest FILE -session %s` first)",
 		},
 		{
 			"no findings.jsonl",
@@ -838,7 +850,7 @@ func TestDraftTestsHintsMissingArtefacts(t *testing.T) {
 				}
 			},
 			func(dir string) []string { return []string{"draft-tests", "-session", dir} },
-			"no findings.jsonl (run `testimony analyze -ingest` first)",
+			"no findings.jsonl (run `testimony analyze -ingest FILE -session %s` first)",
 		},
 		{
 			"no timeline.jsonl",
@@ -848,7 +860,7 @@ func TestDraftTestsHintsMissingArtefacts(t *testing.T) {
 				}
 			},
 			func(dir string) []string { return []string{"draft-tests", "-session", dir} },
-			"run `testimony merge` first",
+			"run `testimony merge -session %s` first",
 		},
 	}
 	for _, c := range cases {
@@ -860,8 +872,8 @@ func TestDraftTestsHintsMissingArtefacts(t *testing.T) {
 			if code != 1 {
 				t.Errorf("exit %d, want 1", code)
 			}
-			if !strings.Contains(stderr, c.want) {
-				t.Errorf("want %q on stderr, got %q", c.want, stderr)
+			if want := fmt.Sprintf(c.want, session.ShellPath(dir)); !strings.Contains(stderr, want) {
+				t.Errorf("want %q on stderr, got %q", want, stderr)
 			}
 		})
 	}
@@ -1142,7 +1154,8 @@ func TestImportDiagnosticsStayOffStdout(t *testing.T) {
 	}
 	for _, want := range []string{
 		"offset: -2.00s (derived: cast header timestamp − manifest t0 (whole seconds, ±1s))",
-		"dropped 1 input (i) event(s): keystrokes are never imported",
+		"dropped 1 input (i) event(s) from the timeline.",
+		"The original input remains in terminal.cast and the complete ZIP.",
 		"dropped 1 other event(s): 1 resize (r)",
 	} {
 		if !strings.Contains(stderr, want) {
@@ -1224,22 +1237,11 @@ func TestImportRefusesUnreadableCastAtRuntime(t *testing.T) {
 	}
 }
 
-// TestUsageListsImport pins the surface change the intent's last criterion
-// asks for: the new verb is visible in the usage text, and record's own flag
-// set is untouched by it.
 func TestUsageListsImport(t *testing.T) {
-	for _, want := range []string{
-		"testimony import      [-session DIR] [-cast FILE]",
-		"[-offset SECONDS]",
-		"import an asciinema recording's output into interactions.jsonl",
-		"Omitting -session on transcribe, import, merge, report, analyze, draft-tests,\nmap, or",
-	} {
-		if !strings.Contains(usage, want) {
-			t.Errorf("usage text does not mention %q", want)
-		}
-	}
-	if strings.Contains(usage, "-terminal") {
-		t.Error("usage text offers a -terminal flag; terminal capture is a hand-off, not a record mode")
+	checkTopic(t, "import", "-session", "-cast", "-offset", "asciinema")
+	_, record, _ := runStatusCommand(t, "record", "--help")
+	if strings.Contains(record, "-terminal") {
+		t.Error("terminal capture is a hand-off, not a record mode")
 	}
 }
 
@@ -1378,22 +1380,12 @@ func TestUnresolvableHomeRefuses(t *testing.T) {
 	}
 }
 
-// TestUsageShowsTheFixedDefaultRoot pins the surface: both capture commands
-// advertise the fixed root in the usage block, the footer states the rule, and
-// the old relative default is gone from it.
 func TestUsageShowsTheFixedDefaultRoot(t *testing.T) {
-	for _, want := range []string{
-		"testimony record      [-out ~/Testimony/sessions]",
-		"testimony demo        [-addr :8737] [-out ~/Testimony/sessions]",
-		"record and demo create a new session under ~/Testimony/sessions unless -out",
-	} {
-		if !strings.Contains(usage, want) {
-			t.Errorf("usage text does not mention %q", want)
-		}
+	t.Setenv("HOME", t.TempDir())
+	for _, cmd := range []string{"sample", "open", "record", "record clicks"} {
+		checkTopic(t, cmd, "-out", filepath.Join(os.Getenv("HOME"), "Testimony", "sessions"))
 	}
-	if strings.Contains(usage, "[-out sessions]") {
-		t.Error("usage text still advertises the old relative sessions/ default")
-	}
+	checkTopic(t, "record clicks", "-addr", ":8737")
 }
 
 // --- provenance flags (itd-8 / spc-2609150759135349) ---
@@ -1718,29 +1710,293 @@ func TestMapHintsMissingArtefacts(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		{session.RefsFile, []string{"map", "-session", dir, "-render"}, "no refs.jsonl (run `testimony map -ingest` first)"},
-		{session.RefsFile, []string{"review", "-session", dir, "-kind", "refs", "-ref", "R-001", "-decision", "accepted"}, "no refs.jsonl (run `testimony map -ingest` first)"},
-		{session.TimelineFile, []string{"map", "-session", dir, "-repo", repo}, "run `testimony merge` first"},
-		{session.FindingsFile, []string{"map", "-session", dir, "-repo", repo}, "no findings.jsonl (run `testimony analyze -ingest` first)"},
+		{session.RefsFile, []string{"map", "-session", dir, "-render"}, "no refs.jsonl (run `testimony map code -ingest FILE -repo DIR -session %s` first)"},
+		{session.RefsFile, []string{"review", "-session", dir, "-kind", "refs", "-ref", "R-001", "-decision", "accepted"}, "no refs.jsonl (run `testimony map code -ingest FILE -repo DIR -session %s` first)"},
+		{session.TimelineFile, []string{"map", "-session", dir, "-repo", repo}, "run `testimony merge -session %s` first"},
+		{session.FindingsFile, []string{"map", "-session", dir, "-repo", repo}, "no findings.jsonl (run `testimony analyze -ingest FILE -session %s` first)"},
 	} {
 		os.Remove(filepath.Join(dir, c.remove))
 		var code int
 		stderr := captureStderr(t, func() { code = Run(c.args) })
-		if code != 1 || !strings.Contains(stderr, c.want) {
-			t.Errorf("%v: exit %d, stderr %q, want exit 1 containing %q", c.args, code, stderr, c.want)
+		if want := fmt.Sprintf(c.want, session.ShellPath(dir)); code != 1 || !strings.Contains(stderr, want) {
+			t.Errorf("%v: exit %d, stderr %q, want exit 1 containing %q", c.args, code, stderr, want)
 		}
 	}
 }
 
 func TestUsageListsMap(t *testing.T) {
-	for _, want := range []string{
-		"testimony map         [-session DIR] -repo DIR",
-		"-kind findings|tests|refs",
-		"-kind refs [-repo DIR]   interactively decide proposed code references",
-		"-kind refs -ref R-NNN -decision accepted|rejected",
+	checkTopic(t, "map code", "-session", "-repo", "-ingest")
+	checkTopic(t, "review", "findings", "tests", "refs")
+	checkTopic(t, "review refs", "-repo", "-ref", "-decision", "accepted", "rejected")
+}
+
+func TestDocumentCommandsReportFailedStdout(t *testing.T) {
+	dir, repo := mappableSession(t)
+	readOnly, err := os.Open(filepath.Join(dir, session.ManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+	old := os.Stdout
+	os.Stdout = readOnly
+	defer func() { os.Stdout = old }()
+	for _, args := range [][]string{
+		{"analyze", "-session", dir},
+		{"draft-tests", "-session", dir},
+		{"map", "-session", dir, "-repo", repo},
+		{"version"},
+		{"help"},
 	} {
-		if !strings.Contains(usage, want) {
-			t.Errorf("usage text does not mention %q", want)
+		var code int
+		msg := captureStderr(t, func() { code = Run(args) })
+		if code != 1 || !strings.Contains(msg, "stdout") {
+			t.Errorf("%s: got exit %d and %q, want exit 1 naming stdout", args[0], code, msg)
+		}
+	}
+}
+
+type ingestFixture struct {
+	cmd, dir, key, answer, target string
+	args                          []string
+}
+
+func ingestFixtures(t *testing.T) []ingestFixture {
+	t.Helper()
+	analysis := miniSession(t)
+	body, err := os.ReadFile(miniAnswer(t, analysis))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, repo := mappableSession(t)
+	return []ingestFixture{
+		{"analyze", analysis, "findings", string(body), session.FindingsFile, nil},
+		{"draft-tests", draftableSession(t), "tests", goodCLIAnswer, session.TestsFile, nil},
+		{"map", mapping, "refs", goodMapAnswer, session.RefsFile, []string{"-repo", repo}},
+	}
+}
+
+func (tc ingestFixture) ingest(t *testing.T, answer string) (int, string) {
+	t.Helper()
+	input := filepath.Join(tc.dir, "answer.json")
+	if err := os.WriteFile(input, []byte(answer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{tc.cmd, "-session", tc.dir, "-ingest", input}, tc.args...)
+	var code int
+	msg := captureStderr(t, func() { code = Run(args) })
+	return code, msg
+}
+
+func TestReingestAtUnterminatedLineLimit(t *testing.T) {
+	for _, tc := range ingestFixtures(t) {
+		t.Run(tc.cmd, func(t *testing.T) {
+			output := filepath.Join(tc.dir, tc.target)
+			if code, msg := tc.ingest(t, tc.answer); code != 0 {
+				t.Fatalf("first ingest: %d, %s", code, msg)
+			}
+			original, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := strings.TrimSuffix(string(original), "\n")
+			last := text[strings.LastIndex(text, "\n")+1:]
+			padded := text + strings.Repeat(" ", session.MaxJSONLLine-len(last))
+			if err := os.WriteFile(output, []byte(padded), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if code, msg := tc.ingest(t, tc.answer); code != 0 {
+				t.Fatalf("replacement refused a readable final line: %d, %s", code, msg)
+			}
+			if got, err := os.ReadFile(output); err != nil || string(got) != string(original) {
+				t.Errorf("replacement differs from original: %v", err)
+			}
+		})
+	}
+}
+
+func TestIngestRefusesRepeatedRecordFields(t *testing.T) {
+	for _, tc := range ingestFixtures(t) {
+		t.Run(tc.cmd, func(t *testing.T) {
+			fields := []string{`"ID":"another-id",`, `"id":"another-id",`}
+			if tc.cmd == "analyze" {
+				fields = append(fields, `"ui":{"selector":"unmatched","selector":""},`)
+			}
+			for _, extra := range fields {
+				answer := strings.Replace(tc.answer, `{"id":`, "{"+extra+`"id":`, 1)
+				code, msg := tc.ingest(t, answer)
+				if code != 1 || !strings.Contains(msg, "duplicate field") {
+					t.Errorf("%s: exit %d, want duplicate field error, got %q", extra, code, msg)
+				}
+				if _, err := os.Stat(filepath.Join(tc.dir, tc.target)); !os.IsNotExist(err) {
+					t.Errorf("wrote %s despite repeated field", tc.target)
+				}
+			}
+		})
+	}
+}
+
+func TestIngestRefusesAmbiguousAnswer(t *testing.T) {
+	for _, tc := range ingestFixtures(t) {
+		t.Run(tc.cmd, func(t *testing.T) {
+			output := filepath.Join(tc.dir, tc.target)
+			rubric, rows, found := strings.Cut(tc.answer[1:], ",")
+			if !found {
+				t.Fatal("invalid answer fixture")
+			}
+			for _, prefix := range []string{`"rubric":null,`, `"rubric":"",`, `"Rubric":"unknown","rubric":"other",`,
+				`"rubric":"unknown",` + rubric + ",",
+				fmt.Sprintf(`"%s":[],`, strings.ToUpper(tc.key))} {
+				const prior = "{}\n"
+				if err := os.WriteFile(output, []byte(prior), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				code, msg := tc.ingest(t, "{"+prefix+rows)
+				if code != 1 || (!strings.Contains(msg, "rubric") && !strings.Contains(msg, tc.key)) {
+					t.Errorf("%s: exit %d, want a named answer error, got %q", prefix, code, msg)
+				}
+				if got, err := os.ReadFile(output); err != nil || string(got) != prior {
+					t.Errorf("prior %s changed on refusal: %v", tc.target, err)
+				}
+			}
+		})
+	}
+}
+
+func TestMissingValueDoesNotConsumeAnotherFlag(t *testing.T) {
+	dir := draftableSession(t)
+	chdir(t, dir)
+	for _, args := range [][]string{
+		{"draft-tests", "-out", "-render"},
+		{"analyze", "--out", "--help"},
+		{"review", "-session", "-kind=tests"},
+		{"map", "-repo", "-render"},
+	} {
+		var code int
+		msg := captureStderr(t, func() { code = Run(args) })
+		if code != 2 || !strings.Contains(msg, "needs a value") || strings.Contains(msg, "inferred") {
+			t.Errorf("%v: exit %d, want missing value before session inference, got %q", args, code, msg)
+		}
+		if _, err := os.Stat(args[2]); !os.IsNotExist(err) {
+			t.Errorf("unexpected output file %s", args[2])
+		}
+	}
+	if code := Run([]string{"draft-tests", "-window", "-1", "-out=-render"}); code != 0 {
+		t.Fatalf("literal filename and negative window: exit %d", code)
+	}
+	if _, err := os.Stat("-render"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCaptureRejectsUnusableDefaults(t *testing.T) {
+	t.Setenv("HOME", "relative")
+	t.Setenv("PATH", t.TempDir())
+	chdir(t, t.TempDir())
+	for _, cmd := range []string{"record", "demo"} {
+		var code int
+		// A bad address keeps even a broken default from opening a listener.
+		msg := captureStderr(t, func() { code = Run([]string{cmd, "-addr", "bad"}) })
+		if code != 2 || !strings.Contains(msg, "-out is required") {
+			t.Errorf("%s: relative home produced exit %d: %s", cmd, code, msg)
+		}
+	}
+	var code int
+	msg := captureStderr(t, func() { code = Run([]string{"record", "-out", "manual", "-addr", ":0"}) })
+	if code != 2 || !strings.Contains(msg, "-addr requires -demo") {
+		t.Errorf("address without demo: exit %d: %s", code, msg)
+	}
+	if files, err := os.ReadDir("."); err != nil || len(files) != 0 {
+		t.Errorf("invalid capture wrote files: %v, %v", files, err)
+	}
+}
+
+func TestTranscribeRefusesBlankEngineArguments(t *testing.T) {
+	chdir(t, miniSession(t))
+	t.Setenv("PATH", t.TempDir())
+	for _, name := range []string{"-model", "-language", "-compute_type"} {
+		for _, val := range []string{"", "  "} {
+			var code int
+			msg := captureStderr(t, func() { code = Run([]string{"transcribe", name, val}) })
+			if code != 2 || !strings.Contains(msg, name) || strings.Contains(msg, "inferred") {
+				t.Errorf("%s %q: exit %d: %s", name, val, code, msg)
+			}
+		}
+	}
+}
+
+func TestRunReturnsFlagStatus(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want int
+	}{
+		{"-unknown", 2}, {"-help", 0}, {"-out", 2},
+	} {
+		var got int
+		msg := captureStderr(t, func() { got = Run([]string{"demo", tc.arg}) })
+		if got != tc.want || strings.Count(msg, "Usage of demo:") != 1 {
+			t.Errorf("%s: exit %d, want %d with one usage block, got %q", tc.arg, got, tc.want, msg)
+		}
+	}
+}
+
+func TestDocumentOutputWithLongFilename(t *testing.T) {
+	dir := draftableSession(t)
+	dst := filepath.Join(dir, strings.Repeat("a", 250)+".md")
+	if code := Run([]string{"analyze", "-session", dir, "-out", dst}); code != 0 {
+		t.Fatalf("write request: exit %d", code)
+	}
+	if fi, err := os.Stat(dst); err != nil || fi.Size() == 0 {
+		t.Errorf("missing or empty request: %v", err)
+	}
+}
+
+func TestDocumentOutputPreservesSessionFiles(t *testing.T) {
+	dir := draftableSession(t)
+	for _, tc := range []struct{ cmd, name string }{
+		{"analyze", session.ManifestFile},
+		{"draft-tests", session.FindingsFile},
+		{"analyze", session.AudioFile}, // even when the session has no audio yet
+		{"analyze", session.ScreenWebMFile},
+	} {
+		path := filepath.Join(dir, tc.name)
+		before, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		args := []string{tc.cmd, "-session", dir, "-out", path}
+		var code int
+		msg := captureStderr(t, func() { code = Run(args) })
+		if code != 2 || !strings.Contains(msg, "-out") {
+			t.Errorf("%s: got exit %d and %q, want usage error naming -out", tc.name, code, msg)
+		}
+		if after, e := os.ReadFile(path); string(after) != string(before) || os.IsNotExist(e) != os.IsNotExist(err) {
+			t.Fatalf("%s changed on refusal", tc.name)
+		}
+	}
+	if code := Run([]string{"analyze", "-session", dir, "-out", filepath.Join(dir, "request.md")}); code != 0 {
+		t.Errorf("writing a request beside the timeline: exit %d", code)
+	}
+}
+
+func TestPipelineWritersRespectBusySession(t *testing.T) {
+	dir, cast := castSession(t)
+	lock, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"transcribe", "-session", dir},
+		{"import", "-session", dir, "-cast", cast},
+		{"merge", "-session", dir},
+	} {
+		var code int
+		msg := captureStderr(t, func() { code = Run(args) })
+		if code != 1 || !strings.Contains(msg, "session is busy") {
+			t.Errorf("%s: got exit %d and %q, want busy error", args[0], code, msg)
 		}
 	}
 }

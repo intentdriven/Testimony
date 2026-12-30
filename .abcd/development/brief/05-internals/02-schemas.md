@@ -6,9 +6,10 @@ The on-disk contract, as defined in `internal/session` and
 ```
 sessions/<timestamp>/
   manifest.json         # session metadata, including t0_epoch_ms
-  audio.wav             # 16 kHz mono ASR input (captured by record, or converted by transcribe -audio; local only)
-  audio.offset.json     # audio→session offset for an external recording (written by transcribe; local only)
-  screen.mp4            # screen capture (written by record -video; local only)
+  audio.wav             # 16 kHz mono audio for playback and transcription
+  audio.offset.json     # signed audio offset for an imported recording
+  screen.mp4            # screen capture from record -video or a browser
+  screen.webm           # browser or sample recording on the session clock
   events.rrweb.jsonl    # raw rrweb events (archival; web sessions only)
   terminal.cast         # raw asciicast (archival; written by import; local only)
   interactions.jsonl    # normalised interaction events (epoch ms)
@@ -16,18 +17,20 @@ sessions/<timestamp>/
   timeline.jsonl        # merged, session-relative timeline
   findings.jsonl        # provenance + analysis findings + appended verdicts (written by analyze/review)
   tests.jsonl           # regression-test drafts + appended decisions (written by draft-tests/review)
+  refs.jsonl            # code references + appended decisions (written by map/review)
   report.md             # human-readable session report
 ```
 
-The bundled sample (`examples/sample-session/`) is the reference instance;
-schema changes update code, sample, and tests together
+The text fixtures in `examples/sample-session/` and finished recordings
+in `examples/sample-media/` form the bundled sample. Schema changes
+update code, sample and tests together
 ([invariants](../02-constraints/03-invariants.md)).
 
 ## `manifest.json` (`session.Manifest`)
 
 | Field | Type | Notes |
 |---|---|---|
-| `session` | string | directory basename |
+| `session` | string | original directory name, retained as the session ID in working copies |
 | `app` | string | optional |
 | `commit` | string | optional |
 | `participant` | string | optional pseudonym (`P1`, …) |
@@ -231,11 +234,11 @@ three rather than a second spelling of the same idea.
 {"kind":"decision","test":"T-003","decision":"edited","at":"2026-09-12","edit":{"title":"Saving a display name gives no confirmation","steps":["Open #general.","Click Save."]}}
 ```
 
-`edit` is decoded with `DisallowUnknownFields`, so one naming `id`, `finding`,
-`session`, `severity`, or `rationale_quote` is a hard error rather than a silently
-dropped key: there is no path through which a human edit can re-point a draft at
-a different finding or session. The only way to change the link is to reject the
-draft and ingest a new one.
+`drafttests.ParseEdit` rejects unknown fields, so an edit naming `id`, `finding`,
+`session`, `severity` or `rationale_quote` fails. Any decision, including a
+rejection, blocks `draft-tests -ingest` from replacing `tests.jsonl`. A
+[corrected link](../../../../docs/how-to/draft-regression-tests.md#4-review-the-drafts)
+needs a separate working copy with the same session ID.
 
 Effective status: every draft starts `proposed`; decision records apply in file
 order and the last one for a draft wins. A decision naming an unknown draft, or
@@ -244,3 +247,10 @@ in an unrenderable status would otherwise vanish from both the review walk and t
 render. An `edited` draft's rendered fields are the last `edited` decision's
 `edit` applied over the draft, computed at render time. Design and rationale:
 [`../04-surfaces/08-draft-tests.md`](../04-surfaces/08-draft-tests.md).
+
+## `refs.jsonl` — code references plus appended decisions
+
+The [reference and decision schemas](../../../../docs/reference/session-directory.md#refsjsonl)
+allow acceptance or rejection. Any decision blocks `map -ingest` from replacing
+`refs.jsonl`. A [corrected path](../../../../docs/how-to/map-findings-to-code.md#4-review-the-references)
+needs a separate working copy with the same session ID.

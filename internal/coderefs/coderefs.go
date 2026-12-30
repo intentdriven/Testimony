@@ -22,22 +22,17 @@
 package coderefs
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
-	"path/filepath"
 	"reflect"
 	"regexp"
-	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // RubricVersion pins the mapping scheme so references are comparable across
@@ -63,13 +58,7 @@ const maxPathBytes = 512
 // with a line, a bounded file read per distinct path) and an answer is untrusted
 // model output that could otherwise buy that work a hundred thousand times over
 // from one file.
-const maxRefs = 1000
-
-// maxClockSeconds bounds a value clock will format, mirroring report, review,
-// and drafttests: a real session stamp is minutes to hours, and 1e9 seconds
-// (~31 years) stays well inside int64 so the float64→int conversion in clock can
-// never go out of range on an attacker-authored findings.jsonl time.
-const maxClockSeconds = 1e9
+const maxRefs = session.MaxAnswerRows
 
 // Ref is one proposed reference from a confirmed finding to a source location —
 // one line of refs.jsonl. Reference lines carry no "kind" field; the schema is
@@ -88,9 +77,8 @@ type Ref struct {
 
 // Decision is an appended, non-destructive human decision on a reference. It is
 // discriminated by kind:"decision"; the last decision for a reference wins.
-// There is no "edited": a wrong path is rejected and a corrected one is
-// ingested, never patched, so the reference's path is unreachable by any later
-// write.
+// Review cannot edit a path. Any decision, including rejection, prevents
+// ingest from replacing the references in this file.
 type Decision struct {
 	Kind     string `json:"kind"` // literal "decision"
 	Ref      string `json:"ref"`
@@ -126,26 +114,30 @@ func ParseDecisionFlag(s string) (string, error) {
 // decision lines. A missing file returns an error satisfying fs.ErrNotExist so
 // callers can render an absence notice.
 func Load(dir string) ([]Ref, []Decision, error) {
-	path := filepath.Join(dir, session.RefsFile)
-	// Route through the read-side no-follow guard, not plain os.Open: refs.jsonl
-	// in an exchanged (attacker-authored) session may be a symlink or a FIFO, and
-	// a FIFO would block this open in open(2) for ever.
-	f, err := session.OpenFileNoFollowRead(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer f.Close()
-	return ParseRecords(f, path)
+	return LoadForSession(dir, session.Manifest{})
+}
+
+// LoadForSession reads the references using an already loaded session manifest.
+func LoadForSession(dir string, man session.Manifest) ([]Ref, []Decision, error) {
+	return session.LoadReviewRecords(dir, session.RefsFile, man, ParseRecords, func(p *Ref) (string, string) {
+		return p.ID, p.Session
+	})
 }
 
 // ParseRecords splits a refs.jsonl stream into reference and decision records,
 // mirroring drafttests.ParseRecords rule for rule: blank lines are skipped, a
 // decision carrying an out-of-enum value is ignored rather than applied, and the
 // file is held to both the per-line and the total-size JSONL caps. name labels
-// errors. AppendDecision reuses it to re-read the current references through
+// errors. AppendDecision uses the same parser to check the target through
 // its own already-locked descriptor, so the re-check and the append observe the
 // same file under one lock.
 func ParseRecords(r io.Reader, name string) ([]Ref, []Decision, error) {
+	return parseRecords(r, name, "", "")
+}
+
+// A nonempty target keeps only the reference needed under the append lock.
+// All lines still pass the same decoding, size, and duplicate checks.
+func parseRecords(r io.Reader, name, target, pending string) ([]Ref, []Decision, error) {
 	var refs []Ref
 	var decisions []Decision
 	// Reference ids must be unique across the file: EffectiveStatus and refByID
@@ -154,32 +146,41 @@ func ParseRecords(r io.Reader, name string) ([]Ref, []Decision, error) {
 	// compared in their session.SafeText form, the form every surface renders
 	// them in.
 	seenID := map[string]bool{}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), session.MaxJSONLLine)
+	sc := session.NewLineScanner(r, session.MaxJSONLLine, session.MaxJSONLBytes)
+	// Decode each proposal and decision once. The pointer shadows the
+	// required field so its absence remains distinguishable from zero.
+	type record struct {
+		Ref
+		Decision
+		Path *string `json:"path"`
+	}
+	type header = struct {
+		Kind string  `json:"kind"`
+		Path *string `json:"path"`
+	}
+	var probe record
+	selectFields := func(h header) any {
+		probe.Path = h.Path
+		if h.Kind == "decision" {
+			return &probe.Decision
+		}
+		if h.Path == nil {
+			return nil
+		}
+		return &probe.Ref
+	}
 	line := 0
-	var total int64
 	for sc.Scan() {
 		line++
 		raw := sc.Bytes()
-		total += int64(len(raw)) + 1
-		if total > session.MaxJSONLBytes {
-			return nil, nil, fmt.Errorf("%s: exceeds %d bytes across %d lines; refusing to read", name, session.MaxJSONLBytes, line)
-		}
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-		var probe struct {
-			Kind string  `json:"kind"`
-			Path *string `json:"path"`
-		}
-		if err := json.Unmarshal(raw, &probe); err != nil {
+		if err := session.DecodeReviewRecord(raw, &probe, selectFields); err != nil {
 			return nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
 		}
 		if probe.Kind == "decision" {
-			var d Decision
-			if err := json.Unmarshal(raw, &d); err != nil {
-				return nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
-			}
+			d := probe.Decision
 			// The decision enum is closed (accepted|rejected). A decision carrying
 			// any other value is not representable, so it is ignored rather than
 			// applied: the reference keeps "proposed" and still appears in the
@@ -187,7 +188,12 @@ func ParseRecords(r io.Reader, name string) ([]Ref, []Decision, error) {
 			if !decisionSet[d.Decision] {
 				continue
 			}
-			decisions = append(decisions, d)
+			if err := session.CheckPending(name, pending, d.Ref); err != nil {
+				return nil, nil, err
+			}
+			if target == "" {
+				decisions = append(decisions, d)
+			}
 			continue
 		}
 		// A line that is JSON null (or {}) decodes cleanly into a value-typed Ref
@@ -199,10 +205,8 @@ func ParseRecords(r io.Reader, name string) ([]Ref, []Decision, error) {
 		if probe.Path == nil {
 			return nil, nil, fmt.Errorf("%s:%d: not a reference or decision record (missing path)", name, line)
 		}
-		var ref Ref
-		if err := json.Unmarshal(raw, &ref); err != nil {
-			return nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
-		}
+		ref := probe.Ref
+		ref.Path = *probe.Path
 		id := session.SafeText(ref.ID)
 		if strings.TrimSpace(id) == "" {
 			return nil, nil, fmt.Errorf("%s:%d: reference has no id; every reference must have a unique id", name, line)
@@ -211,7 +215,9 @@ func ParseRecords(r io.Reader, name string) ([]Ref, []Decision, error) {
 			return nil, nil, fmt.Errorf("%s:%d: duplicate reference id %q; each reference must have a unique id", name, line, ref.ID)
 		}
 		seenID[id] = true
-		refs = append(refs, ref)
+		if target == "" || id == target {
+			refs = append(refs, ref)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", name, err)
@@ -266,17 +272,6 @@ func refByID(refs []Ref, id string) *Ref {
 	return nil
 }
 
-func findingByID(findings []analyze.Finding, id string) *analyze.Finding {
-	want := session.SafeText(id)
-	for i := range findings {
-		if session.SafeText(findings[i].ID) == want {
-			f := findings[i]
-			return &f
-		}
-	}
-	return nil
-}
-
 // hasAnchor reports whether f carries something the mapping step can hand over:
 // a selector or a route that renders as non-empty. Presence is decided on the
 // SafeText form, the form the request shows, so a selector that is non-empty
@@ -291,35 +286,11 @@ func hasAnchor(f analyze.Finding) bool {
 		strings.TrimSpace(session.SafeText(f.UI.Route)) != ""
 }
 
-// eligible returns the findings a reference may name: those whose effective
-// status is "confirmed", whose mode is not "B", and which carry a selector or
-// route anchor, in id order.
-//
-// Effective status is not recomputed here — analyze.EffectiveStatus is the
-// single helper review, report, and draft-tests already use — so "the last
-// verdict wins" is true for free. A duplicate is never eligible even when its
-// target is confirmed: the canonical finding carries the evidence. Mode B
-// (reference capture of a third-party app) is excluded because there is no
-// codebase to map into. On top of the draft-tests rule, a finding with no
-// anchor is not eligible: there is nothing to hand over.
-func eligible(findings []analyze.Finding, verdicts []analyze.Verdict) []analyze.Finding {
-	eff := analyze.EffectiveStatus(findings, verdicts)
-	var out []analyze.Finding
-	for _, f := range findings {
-		if eff[f.ID].Value == "confirmed" && f.Mode != "B" && hasAnchor(f) {
-			out = append(out, f)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
 // findingCounts renders the by-status tally the no-mappable-finding refusal
 // names. The confirmed count carries the anchored count beside it, so an
 // operator can tell a session with no confirmed finding from one whose confirmed
 // findings carry no selector or route.
-func findingCounts(findings []analyze.Finding, verdicts []analyze.Verdict) string {
-	eff := analyze.EffectiveStatus(findings, verdicts)
+func findingCounts(findings []analyze.Finding, eff map[string]analyze.Status) string {
 	n := map[string]int{}
 	anchored := 0
 	for _, f := range findings {
@@ -344,26 +315,6 @@ func refCounts(refs []Ref, decisions []Decision) string {
 		len(refs), n["accepted"], n["proposed"], n["rejected"])
 }
 
-// clock renders a session-relative time as [MM:SS]. Negative times are
-// legitimate — an external recording whose creation_time predates the manifest
-// t0 yields a negative offset — so the sign is rendered rather than clamped
-// away. This mirrors report.clock, review.clock, and drafttests.clock.
-func clock(sec float64) string {
-	if math.IsNaN(sec) || math.Abs(sec) > maxClockSeconds {
-		return "--:--"
-	}
-	neg := sec < 0
-	if neg {
-		sec = -sec
-	}
-	s := int(sec + 0.5)
-	sign := ""
-	if neg && s > 0 {
-		sign = "-"
-	}
-	return fmt.Sprintf("%s%02d:%02d", sign, s/60, s%60)
-}
-
 // ErrNoMappableFindings marks the refusal that stages an empty mapping step
 // loudly: a session with no confirmed finding that carries a selector or route
 // has nothing a reference could legally name, so emit and ingest both refuse,
@@ -377,37 +328,32 @@ var ErrNoMappableFindings = errors.New("no mappable finding")
 // and writing one over an existing file (with -out) would erase it.
 var ErrNoMappedFindings = errors.New("no mapped finding to render")
 
-func noMappableFindings(dir string, findings []analyze.Finding, verdicts []analyze.Verdict) error {
-	return fmt.Errorf("%w in %s; a finding is mappable when its verdict is confirmed and it carries a selector or route (confirm one with `testimony review -session %s` first)",
-		ErrNoMappableFindings, findingCounts(findings, verdicts), dir)
+func noMappableFindings(dir string, findings []analyze.Finding, eff map[string]analyze.Status) error {
+	hint := analyze.ConfirmationHint(dir, findings, eff, hasAnchor)
+	if hint == "" {
+		return fmt.Errorf("%w in %s; mapping requires a confirmed finding with a selector or route from the application under test (mode B is excluded)",
+			ErrNoMappableFindings, findingCounts(findings, eff))
+	}
+	return fmt.Errorf("%w in %s; a finding is mappable when its verdict is confirmed and it carries a selector or route (%s)",
+		ErrNoMappableFindings, findingCounts(findings, eff), hint)
 }
 
 func noMappedFindings(dir string, refs []Ref, decisions []Decision) error {
-	return fmt.Errorf("%w (%s, none naming a finding in %s); ingest a mapping answer with `testimony map -session %s -repo DIR -ingest FILE` first",
-		ErrNoMappedFindings, refCounts(refs, decisions), session.FindingsFile, dir)
-}
-
-// loadFindings reads the session's findings, hinting to run `analyze -ingest`
-// first when there is none — every mode of this package needs them, because a
-// reference is only ever a proposal about a finding a human confirmed.
-func loadFindings(dir string) ([]analyze.Finding, []analyze.Verdict, error) {
-	_, findings, verdicts, err := analyze.Load(dir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("no %s (run `testimony analyze -ingest` first)", session.FindingsFile)
-		}
-		return nil, nil, err
+	if len(decisions) != 0 {
+		return fmt.Errorf("%w (%s, none naming a finding in %s); %s contains decisions and cannot be replaced by ingest. Check that the files belong to the same session",
+			ErrNoMappedFindings, refCounts(refs, decisions), session.FindingsFile, session.RefsFile)
 	}
-	return findings, verdicts, nil
+	return fmt.Errorf("%w (%s, none naming a finding in %s); ingest a mapping answer with `testimony map code -session %s -repo DIR -ingest FILE` first",
+		ErrNoMappedFindings, refCounts(refs, decisions), session.FindingsFile, session.ShellPath(dir))
 }
 
 // loadRefs reads the session's references and decisions, hinting to run
 // `map -ingest` first when there is no refs.jsonl yet.
-func loadRefs(dir string) ([]Ref, []Decision, error) {
-	refs, decisions, err := Load(dir)
+func loadRefs(dir string, man session.Manifest) ([]Ref, []Decision, error) {
+	refs, decisions, err := LoadForSession(dir, man)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("no %s (run `testimony map -ingest` first)", session.RefsFile)
+			return nil, nil, fmt.Errorf("no %s (run `testimony map code -ingest FILE -repo DIR -session %s` first)", session.RefsFile, session.ShellPath(dir))
 		}
 		return nil, nil, err
 	}

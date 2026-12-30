@@ -1,14 +1,21 @@
 # Package map
 
-Everything lives under `internal/`; `cmd/testimony/main.go` is a thin
-entrypoint that calls `cli.Run` and exits with its return code.
+`cmd/testimony/main.go` calls `cli.Run` and exits with its return code.
+The implementation lives under `internal/` and the embedded sample under
+`examples/`.
 
-- **`internal/cli`** — the command-line interface: usage text, one
-  `flag.FlagSet` per subcommand (`demo`, `record`, `transcribe`, `import`,
-  `merge`, `report`, `analyze`, `draft-tests`, `review`, `version`, `help`), and
-  dispatch into the other packages. Holds the `Version` variable stamped by the release
-  process. Errors print as `testimony: <err>` and map to exit codes (1
-  failure, 2 usage).
+- **`internal/cli`** — parses flags, shows terminal summaries and dispatches
+  `sample`, `ui`, `status`, `record`, `demo`, `transcribe`, `import`, `merge`,
+  `report`, `analyze`, `draft-tests`, `map`, `review`, `version` and `help`.
+  Command help uses the command's own `flag.FlagSet`. The release process
+  stamps `Version`. Exit codes distinguish failure (1) from usage errors (2).
+- **`internal/sample`** — stages the six example inputs plus synthetic
+  narration and a seekable screen recording. Both `sample` and `ui`
+  publish the session after the standard merge and report steps.
+- **`internal/webui`** — serves the embedded browser interface and session
+  library on the local computer. It supports recording, import, guided
+  local transcription setup, evidence review, replay and export of a
+  report or a complete session.
 - **`internal/demo`** — the instrumented demo app: an embedded single-page
   settings prototype (`assets/index.html`, via `go:embed`) plus an HTTP
   server that creates the session directory and appends the two capture
@@ -16,24 +23,22 @@ entrypoint that calls `cli.Run` and exits with its return code.
 - **`internal/record`** — the managed capture launcher: creates the session
   directory (via `session.Create`, the same code path `demo` uses), starts
   the microphone recorder — and, with `-video`, the screen recorder — as
-  ffmpeg subprocesses, and stops them cleanly on Ctrl+C.
+  ffmpeg subprocesses on macOS, and stops them cleanly on Ctrl+C.
+- **`internal/tail`** — retains the last 8 KiB of subprocess output for
+  recording and transcription diagnostics.
 - **`internal/session`** — the on-disk layout of a session: the `Manifest`
   schema, well-known file-name constants, the shared size caps
   (`MaxJSONLLine`/`MaxJSONLBytes`/`MaxAnswerBytes`), and generic JSONL read/write
-  helpers (`ReadJSONL[T]`/`WriteJSONL[T]`) used by every other package. It also
-  holds the two dangerous session-file writes, each written once:
-  `AppendRecord` (one appended record — the no-follow open, the exclusive lock,
-  the two size pre-flights, the newline framing over an unterminated last line,
-  an optional under-lock `Verify`, the partial-write rollback, and the returned
-  Close error) and `CommitRecords` (a guarded whole-file replacement, buffered
-  before the truncate and rolled back to empty on a short write). `findings.jsonl`
-  and `tests.jsonl` both hold a machine record plus appended human records, so
-  both write through these rather than `WriteJSONL`
+  helpers (`ReadJSONL[T]`/`WriteJSONL[T]`). The three review files
+  (`findings.jsonl`, `tests.jsonl` and `refs.jsonl`) share two writers.
+  `AppendRecord` checks size limits, verifies the target under lock when
+  requested and rolls back a partial write. `CommitRecords` checks for human
+  decisions under lock and stages the replacement before committing it
   ([ADR 0001](../../decisions/adrs/0001-one-append-primitive-and-one-review-verb.md)).
-- **`internal/timeline`** — the data model of the merged record: `Utterance`,
-  `Word`, `Interaction`, and `Entry` types; `BuildEntries` (normalise both
-  streams to session-relative seconds and sort); `EventsNear` (the join-window
-  query); and `Merge`, the read-build-write pipeline behind the CLI command.
+- **`internal/timeline`** defines `Utterance`, `Word`, `Interaction` and
+  `Entry`. `Merge` and `ScanForStatus` share a chronological reader that
+  indexes only out-of-order inputs. Speech comes first on ties and event
+  IDs keep their source positions. `EventsNear` selects the join window.
 - **`internal/transcribe`** — the local ASR pipeline: engine detection
   (WhisperX preferred, whisper.cpp fallback), ffmpeg audio conversion,
   ffprobe offset derivation, per-engine subprocess runners that parse the
@@ -59,13 +64,17 @@ entrypoint that calls `cli.Run` and exits with its return code.
   model's answer, writing validated findings to `findings.jsonl`.
 - **`internal/drafttests`** — the regression-test drafting layer: emits a
   self-contained, host-delegated drafting request (a versioned rubric plus each
-  confirmed finding and its event window, via `Window`), is the sole validation
+  confirmed Mode A finding and its event window, via `Windows`), is the sole validation
   boundary for the model's answer (writing proposed drafts to `tests.jsonl`),
   records the human accept / edit / reject decision as an appended record, and
-  renders the accepted drafts as a Markdown test plan. Imports `analyze` (for
-  `Load`, `EffectiveStatus`, and `LoadTimeline`), `session`, and `timeline`.
+  renders the accepted and edited drafts as a Markdown test plan. It shares
+  `analyze.ConfirmedFindings` with `internal/coderefs`.
+- **`internal/coderefs`** — emits mapping requests for confirmed Mode A
+  findings with a selector or route. It checks proposed paths and optional
+  line numbers, stores references and decisions in `refs.jsonl` and renders
+  Markdown issue drafts.
 - **`internal/review`** — records human verdicts on candidate findings, each
   appended to `findings.jsonl` as a separate, non-destructive record rather
   than an in-place rewrite, so a finding's birth state and full verdict
-  history both survive. Its `-kind` dispatch sends the tests side to
-  `internal/drafttests`, so the pipeline has one human-decision verb.
+  history both survive. It delegates `-kind tests` to `internal/drafttests`
+  and `-kind refs` to `internal/coderefs`.

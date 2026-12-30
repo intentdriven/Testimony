@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // deviceListTimeout bounds the avfoundation device enumeration. It is a var, not a
@@ -20,7 +20,7 @@ import (
 // wedged CoreAudio/camera driver or a stuck TCC daemon can block the AVFoundation
 // query indefinitely, and probeDevices runs before the interrupt handler can stop
 // anything — so without a deadline a single bad device hangs `testimony record`
-// forever, with the session dir already created and nothing recording.
+// forever before a session can start.
 var deviceListTimeout = 15 * time.Second
 
 // probeKillGrace bounds how long probeDevices waits for the enumeration child to be
@@ -47,7 +47,7 @@ func micArgs(outPath string) []string {
 		"-ac", "1",
 		"-ar", "16000",
 		"-c:a", "pcm_s16le",
-		"-y", outPath,
+		"-y", session.MediaPath(outPath),
 	}
 }
 
@@ -63,7 +63,7 @@ func screenArgs(screenIndex int, outPath string) []string {
 		"-c:v", "libx264",
 		"-preset", "ultrafast",
 		"-pix_fmt", "yuv420p",
-		"-y", outPath,
+		"-y", session.MediaPath(outPath),
 	}
 }
 

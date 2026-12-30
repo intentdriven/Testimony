@@ -1,3 +1,3 @@
-module github.com/REPPL/Testimony
+module github.com/intentdriven/Testimony
 
 go 1.22

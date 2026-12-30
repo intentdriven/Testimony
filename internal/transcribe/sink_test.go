@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tailbuffer "github.com/intentdriven/Testimony/internal/tail"
 )
 
 // TestRunWithHeartbeatBoundsCapturedOutput is the unbounded-buffer regression
@@ -25,19 +27,36 @@ func TestRunWithHeartbeatBoundsCapturedOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runWithHeartbeat: %v", err)
 	}
-	if len(raw) > combinedRetain {
-		t.Fatalf("captured output not bounded: got %d bytes, cap is %d", len(raw), combinedRetain)
+	if len(raw) > tailbuffer.Limit {
+		t.Fatalf("captured output not bounded: got %d bytes, cap is %d", len(raw), tailbuffer.Limit)
 	}
 	if !strings.HasSuffix(string(raw), "END") {
 		t.Fatalf("bounded capture lost the trailing bytes: %q...", raw[:40])
 	}
 }
 
+func TestDeriveOffsetTimesOut(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ffprobe"), []byte("#!/bin/sh\nexec sleep 3\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	old := metadataProbeTimeout
+	metadataProbeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { metadataProbeTimeout = old })
+	start := time.Now()
+	if off, ok := deriveOffset("bob-interview.m4a", 900_000); ok || off != 0 {
+		t.Fatalf("timed out probe must fall back to the default offset, got %v, %v", off, ok)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("optional metadata probe held up transcription for %v", elapsed)
+	}
+}
+
 // TestDeriveOffsetBoundsProbeOutput pins the bounded-head behaviour of the
-// ffprobe site: a crafted recording whose format-level metadata inflates the
-// -show_format JSON past probeHeadRetain must degrade to the graceful
-// (0, false) no-derivation path — the same outcome as a missing tag — rather
-// than buffer the whole dump to read one timestamp. The companion
+// ffprobe site: even a probe that ignores the tag selection and emits
+// more than probeHeadRetain must lead to the same fallback as a missing
+// tag. The companion
 // TestDeriveOffsetReadsCreationTime proves the bound leaves a legitimate
 // probe untouched.
 func TestDeriveOffsetBoundsProbeOutput(t *testing.T) {
@@ -61,7 +80,7 @@ printf '","creation_time":"2026-07-17T15:30:00.000000Z"}}}'
 }
 
 // TestDeriveOffsetReadsCreationTime proves the happy path through the bounded
-// head: a normal-sized -show_format JSON still yields creation − t0.
+// head: a normal-sized JSON response still yields creation − t0.
 func TestDeriveOffsetReadsCreationTime(t *testing.T) {
 	bin := t.TempDir()
 	script := `#!/bin/sh
@@ -77,22 +96,22 @@ printf '{"format":{"tags":{"creation_time":"1970-01-01T00:20:00.000000Z"}}}'
 	}
 }
 
-// TestTailSinkRetention pins tailSink's io.Writer contract: the full count is
+// TestTailSinkRetention pins tailbuffer.Buffer's io.Writer contract: the full count is
 // reported even when the cap discards leading bytes (a short count with a nil
 // error would make os/exec's copy goroutine abort the pump mid-run, the
 // probeSink.Write lesson), and only the trailing window survives.
 func TestTailSinkRetention(t *testing.T) {
-	var s tailSink
-	big := strings.Repeat("a", combinedRetain+123)
+	var s tailbuffer.Buffer
+	big := strings.Repeat("a", tailbuffer.Limit+123)
 	if n, err := s.Write([]byte(big)); err != nil || n != len(big) {
 		t.Fatalf("Write: got (%d, %v), want (%d, nil)", n, err, len(big))
 	}
 	if n, err := s.Write([]byte("tail")); err != nil || n != 4 {
 		t.Fatalf("Write: got (%d, %v), want (4, nil)", n, err)
 	}
-	got := string(s.bytes())
-	if len(got) > combinedRetain {
-		t.Fatalf("retained %d bytes, cap is %d", len(got), combinedRetain)
+	got := string(s.Bytes())
+	if len(got) > tailbuffer.Limit {
+		t.Fatalf("retained %d bytes, cap is %d", len(got), tailbuffer.Limit)
 	}
 	if !strings.HasSuffix(got, "tail") {
 		t.Fatalf("trailing window lost the newest bytes: ...%q", got[len(got)-8:])

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 const samplePath = "../../examples/sample-session"
@@ -114,6 +114,69 @@ func TestRenderStepsEndAtTheFinding(t *testing.T) {
 	}
 }
 
+func TestIssueStepsAvoidOversizedReservation(t *testing.T) {
+	findings := make([]analyze.Finding, 100)
+	for i := range findings {
+		findings[i].Evidence = []string{"utt-001"}
+	}
+	for _, tc := range []struct {
+		name string
+		row  timeline.Entry
+		max  int
+	}{
+		{"later events", timeline.Entry{T: 1, Src: "event"}, 64 << 10},
+		{"speech only", timeline.Entry{T: 0, Src: "speech"}, 256 << 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := make([]timeline.Entry, 7001)
+			entries[0] = timeline.Entry{T: 0, ID: "utt-001", Src: "speech"}
+			for i := 1; i < len(entries); i++ {
+				entries[i] = tc.row
+			}
+			var out session.ModelDocument
+			windows, _ := prepareIssueSteps(&out, entries, findings)
+			t.Logf("reserved %d bytes for %d findings", out.Cap(), len(windows))
+			if len(windows) != len(findings) || out.Cap() > tc.max {
+				t.Fatalf("reserved %d bytes for %d findings without event steps", out.Cap(), len(windows))
+			}
+			for _, window := range windows {
+				if len(window) != 0 {
+					t.Fatalf("each step list still scans %d entries without a printable event", len(window))
+				}
+			}
+		})
+	}
+}
+
+func TestSharedStepsKeepPerFindingCutoff(t *testing.T) {
+	// Adjacent events need not have IDs, even at the same timestamp.
+	entries := []timeline.Entry{
+		{T: 1, Src: "event", Payload: map[string]any{"route": "settings", "kind": "click", "selector": "#edit"}},
+		{T: 1, Src: "event", Payload: map[string]any{"kind": "click", "selector": "#save"}},
+		{T: 2, Src: "event", Payload: map[string]any{"kind": "click", "selector": "#cancel"}},
+	}
+	var out session.ModelDocument
+	windows, cache := prepareIssueSteps(&out, entries, []analyze.Finding{{T: 2}, {T: 1}})
+	write := func() {
+		writeSteps(&out, windows[0], cache)
+		writeSteps(&out, windows[1], cache)
+	}
+	write()
+	first := "1. Open `settings`.\n2. Click `#edit`.\n3. Click `#save`.\n"
+	if out.String() != first+"4. Click `#cancel`.\n"+first {
+		t.Fatalf("shared steps: %s", out.String())
+	}
+	// Compare the warm and cold paths without measuring builder growth.
+	out.Grow(4096)
+	cold := testing.AllocsPerRun(5, func() {
+		clear(cache)
+		write()
+	})
+	if warm := testing.AllocsPerRun(5, write); warm >= cold {
+		t.Fatalf("describing shared steps took %.0f allocations cold and %.0f warm", cold, warm)
+	}
+}
+
 func TestRenderRefusesWithNoMappedFinding(t *testing.T) {
 	dir := writeSession(t)
 	refs := `{"id":"R-001","finding":"F-999","session":"fixture-session","path":"a.ts","role":"owner","status":"proposed"}` + "\n"
@@ -128,7 +191,7 @@ func TestRenderRefusesWithNoMappedFinding(t *testing.T) {
 
 func TestRenderHintsMissingArtefacts(t *testing.T) {
 	dir := writeSession(t)
-	if _, err := Render(dir); err == nil || !strings.Contains(err.Error(), "map -ingest") {
+	if _, err := Render(dir); err == nil || !strings.Contains(err.Error(), "testimony map code -ingest") {
 		t.Fatalf("missing refs: %v", err)
 	}
 	if _, err := Ingest(dir, repoPath, strings.NewReader(answer(goodRef))); err != nil {
@@ -207,6 +270,13 @@ func TestRenderEscapesAndEncodesEventKind(t *testing.T) {
 }
 
 func TestTitleCapsAndClauses(t *testing.T) {
+	exact := strings.Repeat("語", maxTitleRunes-len("bug: "))
+	if got := title(fixtureFinding("bug", exact)); got != "bug: "+exact {
+		t.Fatalf("exact-fit title = %q", got)
+	}
+	if got := title(fixtureFinding("bug", exact+"x")); got != "bug: "+strings.TrimSuffix(exact, "語")+"…" {
+		t.Fatalf("truncated title = %q", got)
+	}
 	long := strings.Repeat("word ", 40)
 	f := fixtureFinding("bug", long)
 	if got := title(f); len([]rune(got)) > maxTitleRunes || !strings.HasSuffix(got, "…") {
@@ -225,4 +295,22 @@ func TestTitleCapsAndClauses(t *testing.T) {
 
 func fixtureFinding(typ, quote string) analyze.Finding {
 	return analyze.Finding{ID: "F-001", Type: typ, Quote: quote}
+}
+
+func TestStepsKeepSpeechBoundsAndEventOrder(t *testing.T) {
+	// The utterance anchors the search even when the finding is much later.
+	entries := []timeline.Entry{
+		{T: 1, Src: "event", ID: "early"},
+		{T: 2, Src: "event", ID: "first"},
+		{T: 2, Src: "event", ID: "second"},
+		{T: 12, Src: "speech", ID: "utt-001", Payload: map[string]any{"t1": 42.0}},
+		{T: 46, Src: "event", ID: "last"},
+		{T: 53, Src: "event", ID: "late"},
+	}
+	findings := []analyze.Finding{{T: 80, Evidence: []string{"utt-001"}}, {T: 42, Evidence: []string{"utt-001"}}}
+	var out session.ModelDocument
+	windows, _ := prepareIssueSteps(&out, entries, findings)
+	if len(windows[0]) != 3 || len(windows[1]) != 2 || windows[0][0].ID != "first" || windows[0][1].ID != "second" || windows[0][2].ID != "last" || &windows[0][0] != &windows[1][0] {
+		t.Fatalf("lost bounds or shared events: %+v", windows)
+	}
 }

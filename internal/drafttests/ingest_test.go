@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // goodDraft is a schema-clean draft of F-001, the fixture's one eligible
@@ -45,6 +45,18 @@ func with(t *testing.T, field string, value any) string {
 }
 
 func testsPath(dir string) string { return filepath.Join(dir, session.TestsFile) }
+
+func TestOversizedStepsRefuseWithoutPerStepWork(t *testing.T) {
+	dir := writeSession(t)
+	row := strings.Replace(with(t, "steps", make([]string, 40)), `"severity":3`, `"severity":0`, 1)
+	_, err := Ingest(dir, strings.NewReader(answer(row)))
+	if err == nil || !strings.Contains(err.Error(), "steps lists 40") || !strings.Contains(err.Error(), "severity") {
+		t.Fatalf("missing step count or independent severity error: %v", err)
+	}
+	if strings.Contains(err.Error(), "step 1 must") {
+		t.Fatalf("validated steps after rejecting their count: %d bytes of errors", len(err.Error()))
+	}
+}
 
 // TestIngestGood is the happy path: one clean draft validates, lands in
 // tests.jsonl, and is forced to "proposed" even though the answer claimed
@@ -207,7 +219,7 @@ func TestIngestRefusesWithNoConfirmedFindings(t *testing.T) {
 	if !errors.Is(err, ErrNoConfirmedFindings) {
 		t.Fatalf("got %v, want ErrNoConfirmedFindings", err)
 	}
-	want := "no confirmed findings to draft tests from (1 findings: 0 confirmed, 1 unverified, 0 duplicate, 0 rejected); confirm one with `testimony review -session " + dir + "` first"
+	want := "no confirmed findings to draft tests from (1 findings: 0 confirmed, 1 unverified, 0 duplicate, 0 rejected); confirm one with `testimony review -session " + session.ShellPath(dir) + "` first"
 	if err.Error() != want {
 		t.Fatalf("refusal message:\n got %q\nwant %q", err.Error(), want)
 	}
@@ -355,7 +367,7 @@ func TestOversizedDraftsRejectsOversizedTotal(t *testing.T) {
 		drafts = append(drafts, d)
 		decoded = append(decoded, positioned{draft: d, at: i})
 	}
-	errs := oversizedDrafts(drafts, decoded)
+	_, errs := encodeDrafts(drafts, decoded)
 	joined := errors.Join(errs...)
 	if joined == nil || !strings.Contains(joined.Error(), "file limit") {
 		t.Fatalf("expected a total-size refusal naming the file limit, got %v", joined)
@@ -368,8 +380,8 @@ func TestOversizedDraftsRejectsOversizedTotal(t *testing.T) {
 }
 
 // TestIngestRejectsOversizedDraftsTotal is the same regression reached through
-// the public API at a fraction of session.MaxAnswerBytes: commitDrafts and
-// oversizedDrafts both encode with Go's default HTML-escaping encoder, so a run
+// the public API at a fraction of session.MaxAnswerBytes: encodeDrafts
+// uses Go's default HTML-escaping encoder, so a run
 // of '<' inflates roughly sixfold between the answer and the line that would be
 // written — the read-side answer cap therefore cannot be relied on to keep this
 // path from executing.
@@ -465,5 +477,21 @@ func TestSampleTestsJSONLPassesIngest(t *testing.T) {
 	wantPrefix := strings.Join(strings.Split(strings.TrimRight(string(sampleBytes), "\n"), "\n")[:3], "\n") + "\n"
 	if string(written) != wantPrefix {
 		t.Fatalf("re-ingesting the sample's drafts does not reproduce them byte for byte:\n got %q\nwant %q", written, wantPrefix)
+	}
+}
+
+func TestSessionMismatchLimitsRepeatedManifestText(t *testing.T) {
+	dir := writeSession(t)
+	m, err := session.LoadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Session = strings.Repeat("x", 65536)
+	if err := session.SaveManifest(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Ingest(dir, strings.NewReader(answer(goodDraft)))
+	if err == nil || !strings.Contains(err.Error(), "is not this session") || len(err.Error()) > 512 {
+		t.Fatal("a mismatch should identify the wrong session without repeating the entire manifest value")
 	}
 }

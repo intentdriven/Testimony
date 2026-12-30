@@ -15,29 +15,22 @@
 package review
 
 import (
-	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/coderefs"
-	"github.com/REPPL/Testimony/internal/drafttests"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/coderefs"
+	"github.com/intentdriven/Testimony/internal/drafttests"
+	"github.com/intentdriven/Testimony/internal/session"
 )
-
-// maxClockSeconds bounds a value clock will format, mirroring report.maxClockSeconds:
-// a real session stamp is minutes to hours, and 1e9 seconds (~31 years) stays
-// well inside int64 so the float64→int conversion in clock can never go out of
-// range on an attacker-authored findings.jsonl time.
-const maxClockSeconds = 1e9
 
 // The record families review can walk. An empty Kind means KindFindings, so a
 // caller that predates the tests side keeps the findings behaviour unchanged.
@@ -82,6 +75,7 @@ type Options struct {
 	In       io.Reader // interactive input
 	Out      io.Writer // status and prompts
 	IsTTY    bool      // whether In is an interactive terminal
+	Guided   bool      // explain choices and preview decisions in the interactive walk
 	Today    string    // ISO date stamped onto verdicts and decisions (YYYY-MM-DD)
 }
 
@@ -114,6 +108,7 @@ func Run(opts Options) error {
 			In:       opts.In,
 			Out:      opts.Out,
 			IsTTY:    opts.IsTTY,
+			Guided:   opts.Guided,
 			Today:    opts.Today,
 		})
 	}
@@ -132,6 +127,7 @@ func Run(opts Options) error {
 			In:       opts.In,
 			Out:      opts.Out,
 			IsTTY:    opts.IsTTY,
+			Guided:   opts.Guided,
 			Today:    opts.Today,
 		})
 	}
@@ -154,43 +150,103 @@ func Run(opts Options) error {
 		}
 		return fmt.Errorf("session directory: %w", err)
 	}
-	// The provenance record is discarded here: review judges findings, and the
-	// declaration of what produced them changes nothing about the walk or the
-	// verdicts it appends.
-	_, findings, verdicts, err := analyze.Load(opts.Dir)
+	findings, verdicts, err := analyze.LoadFindings(opts.Dir)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("no %s (run `testimony analyze -ingest` first)", session.FindingsFile)
-		}
 		return err
 	}
 
 	if opts.Finding != "" || opts.Verdict != "" {
-		return single(opts, findings)
+		return RecordVerdict(opts, findings)
 	}
 
 	if !opts.IsTTY {
-		fmt.Fprintln(opts.Out, "review: stdin is not a terminal; skipping the interactive walk "+
+		_, err := fmt.Fprintln(opts.Out, "review: stdin is not a terminal; skipping the interactive walk "+
 			"(use -finding F-NNN -verdict confirmed|rejected|duplicate-of-F-NNN for a single verdict).")
-		return nil
+		return err
 	}
 	return walk(opts, findings, verdicts)
 }
 
-// single records one verdict non-interactively.
-func single(opts Options, findings []analyze.Finding) error {
-	if opts.Finding == "" {
-		return fmt.Errorf("-finding is required with -verdict")
-	}
-	if opts.Verdict == "" {
-		return fmt.Errorf("-verdict is required with -finding")
-	}
-	verdict, of, err := ParseVerdictFlag(opts.Verdict)
+// Revision identifies the candidates and verdict history shown together.
+func Revision(rows []analyze.Finding, verdicts []analyze.Verdict) string {
+	digest := sha256.New()
+	enc := json.NewEncoder(digest)
+	enc.Encode(rows)
+	enc.Encode(verdicts)
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// ErrStaleReview means another writer changed the displayed review.
+var ErrStaleReview = errors.New("the findings changed during review")
+
+// RecordVerdict records one explicit decision and confirms it to the reviewer.
+func RecordVerdict(opts Options, findings []analyze.Finding) error {
+	rec, err := makeVerdict(opts, findings)
 	if err != nil {
 		return err
 	}
-	if err := checkTargets(findings, opts.Finding, verdict, of); err != nil {
+	if err := AppendVerdict(opts.Dir, rec, findings); err != nil {
 		return err
+	}
+	return session.ConfirmReview(opts.Out, describe(rec))
+}
+
+// RecordAtRevision reads the displayed review once under the append lock.
+// Resolve stored IDs from the same history whose revision we checked. Only
+// return the updated snapshot once the append and close both succeed.
+func RecordAtRevision(opts Options, revision string) ([]analyze.Finding, []analyze.Verdict, error) {
+	if revision == "" {
+		return nil, nil, ErrStaleReview
+	}
+	var findings []analyze.Finding
+	var verdicts []analyze.Verdict
+	checked := false
+	err := session.AppendRecord(session.Append{
+		Path:  filepath.Join(opts.Dir, session.FindingsFile),
+		Kind:  "verdict",
+		Label: "verdict for " + session.SafeText(opts.Finding),
+		Build: func(current io.Reader) ([]byte, error) {
+			checked = true
+			_, fs, vs, err := analyze.ParseRecords(current, session.FindingsFile)
+			if err != nil || Revision(fs, vs) != revision {
+				return nil, ErrStaleReview
+			}
+			rec, err := makeVerdict(opts, fs)
+			if err != nil {
+				return nil, err
+			}
+			findings, verdicts = fs, append(vs, rec)
+			return json.Marshal(rec)
+		},
+	})
+	if err != nil {
+		if !checked {
+			// A write-open failure can mean either a stale session or a
+			// readable but read-only file. Preserve the distinction for
+			// the reviewer without a preliminary read on every save.
+			fs, vs, readErr := analyze.LoadFindings(opts.Dir)
+			if readErr != nil || Revision(fs, vs) != revision {
+				return nil, nil, ErrStaleReview
+			}
+		}
+		return nil, nil, err
+	}
+	return findings, verdicts, nil
+}
+
+func makeVerdict(opts Options, findings []analyze.Finding) (analyze.Verdict, error) {
+	if opts.Finding == "" {
+		return analyze.Verdict{}, fmt.Errorf("-finding is required with -verdict")
+	}
+	if opts.Verdict == "" {
+		return analyze.Verdict{}, fmt.Errorf("-verdict is required with -finding")
+	}
+	verdict, of, err := ParseVerdictFlag(opts.Verdict)
+	if err != nil {
+		return analyze.Verdict{}, err
+	}
+	if err := checkTargets(findings, opts.Finding, verdict, of); err != nil {
+		return analyze.Verdict{}, err
 	}
 	// checkTargets passed, so the id is present in the snapshot; bind the verdict
 	// to that finding so AppendVerdict can confirm it is unchanged at write time.
@@ -205,12 +261,7 @@ func single(opts Options, findings []analyze.Finding) error {
 			of = dup.ID
 		}
 	}
-	rec := analyze.Verdict{Kind: "verdict", Finding: target.ID, Verdict: verdict, Of: of, At: opts.Today}
-	if err := AppendVerdict(opts.Dir, rec, target); err != nil {
-		return err
-	}
-	fmt.Fprintln(opts.Out, describe(rec))
-	return nil
+	return analyze.Verdict{Kind: "verdict", Finding: target.ID, Verdict: verdict, Of: of, At: opts.Today}, nil
 }
 
 // findByID returns a pointer to the finding with the given id, or nil. Ids are
@@ -254,60 +305,64 @@ func walk(opts Options, findings []analyze.Finding, verdicts []analyze.Verdict) 
 		}
 	}
 	sort.Slice(queue, func(i, j int) bool { return queue[i].ID < queue[j].ID })
+	prompt := session.NewPrompt(opts.In, opts.Out)
+	prompt.Guided = opts.Guided
+	opts.Out = prompt
 	if len(queue) == 0 {
 		fmt.Fprintln(opts.Out, "No unverified findings to review.")
-		return nil
+		return prompt.Err()
 	}
 
-	r := bufio.NewReader(opts.In)
 	for i, f := range queue {
 		fmt.Fprintf(opts.Out, "\n(%d/%d) ", i+1, len(queue))
 		printFinding(opts.Out, f)
 		for {
-			fmt.Fprint(opts.Out, "[c]onfirm [r]eject [d]uplicate-of [s]kip [q]uit: ")
-			choice, err := readLine(r)
-			if err != nil {
-				fmt.Fprintln(opts.Out, "\n(end of input) stopping.")
-				return nil
+			choice, ok := prompt.Choice("[c]onfirm [r]eject [d]uplicate-of [s]kip [q]uit: ", "Does the evidence support this finding?",
+				session.Action{Label: "Confirm", Meaning: "Keep for follow-up"},
+				session.Action{Label: "Reject", Meaning: "Set aside"},
+				session.Action{Label: "Duplicate", Meaning: "Choose the original"})
+			if !ok {
+				return prompt.Err()
 			}
-			done, quit, verr := applyChoice(opts, findings, f, choice, r)
+			done, quit, verr := applyChoice(opts, findings, f, choice, prompt)
 			if verr != nil {
 				// Only an invalid choice or an invalid duplicate target is
 				// worth re-prompting for; a persistence failure is not
 				// something the analyst can retype their way out of, and
 				// swallowing it here would end the run successfully with the
 				// verdict lost.
-				if errors.Is(verr, errPersist) {
+				if errors.Is(verr, errPersist) || prompt.Err() != nil {
 					return verr
 				}
 				fmt.Fprintf(opts.Out, "  %v\n", verr)
 				continue
 			}
 			if quit {
-				return nil
+				return prompt.Err()
 			}
 			if done {
 				break
 			}
 		}
 	}
-	return nil
+	return prompt.Err()
 }
 
 // applyChoice handles one keystroke. done means advance to the next finding;
 // quit means stop the walk.
-func applyChoice(opts Options, findings []analyze.Finding, f analyze.Finding, choice string, r *bufio.Reader) (done, quit bool, err error) {
+func applyChoice(opts Options, findings []analyze.Finding, f analyze.Finding, choice string, prompt *session.Prompt) (done, quit bool, err error) {
+	rec := analyze.Verdict{Kind: "verdict", Finding: f.ID, At: opts.Today}
 	trimmed := strings.TrimSpace(choice)
 	switch strings.ToLower(trimmed) {
 	case "c":
-		return true, false, record(opts, f, analyze.Verdict{Kind: "verdict", Finding: f.ID, Verdict: "confirmed", At: opts.Today})
+		rec.Verdict = "confirmed"
 	case "r":
-		return true, false, record(opts, f, analyze.Verdict{Kind: "verdict", Finding: f.ID, Verdict: "rejected", At: opts.Today})
+		rec.Verdict = "rejected"
 	case "d":
 		fmt.Fprint(opts.Out, "  duplicate of (F-NNN): ")
-		target, rerr := readLine(r)
-		if rerr != nil {
-			return false, false, fmt.Errorf("no target given")
+		target, ok := prompt.Line()
+		if !ok {
+			return false, true, nil
 		}
 		target = strings.TrimSpace(target)
 		if !analyze.IsFindingID(target) {
@@ -317,12 +372,12 @@ func applyChoice(opts Options, findings []analyze.Finding, f analyze.Finding, ch
 			return false, false, err
 		}
 		// Resolve the typed target back to its actual (raw) id; see the matching
-		// comment in single() for why the clean typed form cannot be stored as-is.
+		// comment in RecordVerdict for why the clean typed form cannot be stored as-is.
 		of := target
 		if dup := findByID(findings, target); dup != nil {
 			of = dup.ID
 		}
-		return true, false, record(opts, f, analyze.Verdict{Kind: "verdict", Finding: f.ID, Verdict: "duplicate", Of: of, At: opts.Today})
+		rec.Verdict, rec.Of = "duplicate", of
 	case "s", "":
 		fmt.Fprintln(opts.Out, "  skipped.")
 		return true, false, nil
@@ -331,16 +386,23 @@ func applyChoice(opts Options, findings []analyze.Finding, f analyze.Finding, ch
 	default:
 		return false, false, fmt.Errorf("unrecognised choice %q", trimmed)
 	}
+	decision := rec.Verdict
+	if rec.Of != "" {
+		decision += " of " + rec.Of
+	}
+	if save, quit := prompt.Confirm(f.ID, decision); !save {
+		return false, quit, nil
+	}
+	return true, false, record(opts, findings, rec)
 }
 
-func record(opts Options, judged analyze.Finding, rec analyze.Verdict) error {
-	if err := AppendVerdict(opts.Dir, rec, &judged); err != nil {
+func record(opts Options, findings []analyze.Finding, rec analyze.Verdict) error {
+	if err := appendVerdict(opts.Dir, rec, findings, true); err != nil {
 		// Wrapped so walk can distinguish a lost verdict from a mistyped
 		// keystroke; see errPersist.
 		return fmt.Errorf("%w: %v", errPersist, err)
 	}
-	fmt.Fprintf(opts.Out, "  %s\n", describe(rec))
-	return nil
+	return session.ConfirmReview(opts.Out, "  "+describe(rec))
 }
 
 // checkTargets validates that the finding exists and, for a duplicate, that the
@@ -394,13 +456,13 @@ func ParseVerdictFlag(s string) (verdict, of string, err error) {
 // function supplies only the vocabulary: the verdict's encoding, the labels the
 // two size errors name it by, and the target re-check below.
 //
-// expect, when non-nil, is the finding the analyst was shown when they made this
-// decision. session.AppendRecord runs the Verify closure over the current
-// findings under its lock, and it refuses if the targeted id is gone or now names
-// a different finding — see verifyTarget. Callers pass nil only when there is no
-// snapshot to bind against (there are none in production; the review paths always
-// pass the judged finding).
-func AppendVerdict(dir string, v analyze.Verdict, expect *analyze.Finding) error {
+// Both review paths supply the snapshot the analyst judged. Under the append
+// lock we check the identities of both the finding and any duplicate target.
+func AppendVerdict(dir string, v analyze.Verdict, snapshot []analyze.Finding) error {
+	return appendVerdict(dir, v, snapshot, false)
+}
+
+func appendVerdict(dir string, v analyze.Verdict, snapshot []analyze.Finding, pendingOnly bool) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -415,7 +477,7 @@ func AppendVerdict(dir string, v analyze.Verdict, expect *analyze.Finding) error
 		Label: "verdict for " + session.SafeText(v.Finding),
 		Kind:  "verdict",
 	}
-	if expect != nil {
+	if snapshot != nil {
 		// Confirm, under the append lock, that the verdict still targets the finding
 		// the analyst judged. review.Run snapshots findings once (analyze.Load) and
 		// then blocks on the operator for the whole interactive walk; a concurrent
@@ -427,35 +489,42 @@ func AppendVerdict(dir string, v analyze.Verdict, expect *analyze.Finding) error
 		// takes, so the re-ingest is either already visible here (mismatch → refuse,
 		// no verdict written) or serialised after this append and then blocked by its
 		// own verdict-guard.
-		judged := *expect
-		a.Verify = func(current io.Reader) error { return verifyTarget(current, v, judged) }
+		a.Verify = func(current io.Reader) error { return verifyTarget(current, v, snapshot, pendingOnly) }
 	}
 	return session.AppendRecord(a)
 }
 
-// verifyTarget re-reads the findings currently in the locked findings.jsonl
-// (session.AppendRecord hands it a reader over the file's contents, taken under
-// the append lock) and confirms the verdict v still applies to the finding
-// expect — the one the analyst was shown. It refuses if the id has vanished or
-// now names a different finding, and for a duplicate verdict if the "of" target
-// has vanished.
-func verifyTarget(current io.Reader, v analyze.Verdict, expect analyze.Finding) error {
-	_, findings, _, err := analyze.ParseRecords(current, session.FindingsFile)
+// A terminal walk checks just its own target so unrelated decisions
+// can proceed independently.
+func verifyTarget(current io.Reader, v analyze.Verdict, snapshot []analyze.Finding, pendingOnly bool) error {
+	var findings []analyze.Finding
+	var err error
+	if pendingOnly {
+		findings, err = analyze.ParsePendingTargets(current, session.FindingsFile, v.Finding, v.Of)
+	} else {
+		findings, err = analyze.ParseTargets(current, session.FindingsFile, v.Finding, v.Of)
+	}
 	if err != nil {
 		return err
 	}
-	cur := findByID(findings, v.Finding)
-	if cur == nil {
-		return fmt.Errorf("finding %s is no longer in %s; it changed since review started — re-run `testimony review`",
-			session.SafeText(v.Finding), session.FindingsFile)
+	check := func(label, id string) error {
+		cur := findByID(findings, id)
+		if cur == nil {
+			return fmt.Errorf("%s %s is no longer in %s; re-run `testimony review`",
+				label, session.SafeText(id), session.FindingsFile)
+		}
+		shown := findByID(snapshot, id)
+		if shown == nil || !analyze.SameIdentity(*cur, *shown) {
+			return fmt.Errorf("%s %s changed since review started (a re-analysis rewrote %s); re-run `testimony review` before recording a verdict",
+				label, session.SafeText(id), session.FindingsFile)
+		}
+		return nil
 	}
-	if !analyze.SameIdentity(*cur, expect) {
-		return fmt.Errorf("finding %s changed since review started (a re-analysis rewrote %s); re-run `testimony review` before recording a verdict",
-			session.SafeText(v.Finding), session.FindingsFile)
+	if err := check("finding", v.Finding); err != nil {
+		return err
 	}
-	if v.Verdict == "duplicate" && findByID(findings, v.Of) == nil {
-		return fmt.Errorf("duplicate target %s is no longer in %s; re-run `testimony review`",
-			session.SafeText(v.Of), session.FindingsFile)
+	if v.Verdict == "duplicate" {
+		return check("duplicate target", v.Of)
 	}
 	return nil
 }
@@ -479,7 +548,7 @@ func printFinding(w io.Writer, f analyze.Finding) {
 	if strings.TrimSpace(quote) == "" {
 		quote = "no quote"
 	}
-	fmt.Fprintf(w, "%s — %s, severity %d, [%s]\n", session.SafeText(f.ID), typ, f.Severity, clock(f.T))
+	fmt.Fprintf(w, "%s — %s, severity %d, [%s]\n", session.SafeText(f.ID), typ, f.Severity, session.Clock(f.T))
 	fmt.Fprintf(w, "  “%s”\n", quote)
 	fmt.Fprintf(w, "  anchor: %s\n", session.SafeText(anchor(f)))
 }
@@ -535,44 +604,4 @@ func describe(v analyze.Verdict) string {
 // findings; see findByID for why the comparison is SafeText, not raw.
 func contains(findings []analyze.Finding, id string) bool {
 	return findByID(findings, id) != nil
-}
-
-func readLine(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
-	if err != nil && line == "" {
-		return "", err
-	}
-	return line, nil
-}
-
-// clock renders a session-relative time for the review prompt. Negative times
-// are legitimate — an external recording whose creation_time predates the
-// manifest t0 yields a negative offset, and analyze.indexTimeline deliberately
-// admits findings anchored there — so the sign is rendered rather than clamped
-// away. Clamping showed the analyst 00:00 for a pre-t0 finding, the wrong
-// moment on the very surface where they record the verdict. This mirrors
-// report.clock; see the note in review_test.go about the duplication.
-func clock(sec float64) string {
-	// Defend the float64→int conversion below against a non-finite or
-	// astronomically large sec from a hand-authored findings.jsonl (printFinding
-	// renders f.T, and analyze.Load does not bound it): int(sec+0.5) would be an
-	// out-of-range conversion the Go spec leaves implementation-defined, printing a
-	// nonsensical stamp on the surface where the analyst records a verdict. Mirrors
-	// report.clock's guard — the class fix for both copies of this function.
-	if math.IsNaN(sec) || math.Abs(sec) > maxClockSeconds {
-		return "--:--"
-	}
-	neg := sec < 0
-	if neg {
-		sec = -sec
-	}
-	s := int(sec + 0.5)
-	sign := ""
-	// The sign is taken from the rounded value, not the raw one, so a time a
-	// fraction of a second before t0 prints as 00:00 rather than the nonsense
-	// "-00:00".
-	if neg && s > 0 {
-		sign = "-"
-	}
-	return fmt.Sprintf("%s%02d:%02d", sign, s/60, s%60)
 }

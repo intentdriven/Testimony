@@ -6,9 +6,36 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
 )
+
+func TestRecoveryCommandsQuoteSessionPaths(t *testing.T) {
+	pending := []analyze.Finding{{ID: "F-001", UI: &analyze.UI{Route: "/save"}}}
+	for _, err := range []error{noMappableFindings("session one", pending, analyze.EffectiveStatus(pending, nil)), noMappedFindings("session one", nil, nil)} {
+		if !strings.Contains(err.Error(), "-session 'session one'") {
+			t.Errorf("command splits the session path: %v", err)
+		}
+	}
+}
+
+func TestNoPendingMappingWork(t *testing.T) {
+	findings := `{"id":"F-001","t":1}
+{"id":"F-002","t":2,"mode":"B","ui":{"route":"/save"}}`
+	if _, err := EmitRequest(writeSession(t, session.FindingsFile, findings), repoPath, 10); err == nil || strings.Contains(err.Error(), "testimony review") || !strings.Contains(err.Error(), "mode B") || !strings.Contains(err.Error(), "selector or route") {
+		t.Errorf("review cannot supply missing anchors or change the capture mode: %v", err)
+	}
+	rejected := `{"id":"F-001","t":1,"ui":{"selector":"#save"}}
+{"kind":"verdict","finding":"F-001","verdict":"rejected"}`
+	if _, err := EmitRequest(writeSession(t, session.FindingsFile, rejected), repoPath, 10); err == nil || !strings.Contains(err.Error(), "-finding F-NNN -verdict confirmed") {
+		t.Errorf("review skips decided findings, want a correction command: %v", err)
+	}
+	refs := `{"id":"R-001","finding":"F-999","path":"save.go"}
+{"kind":"decision","ref":"R-001","decision":"accepted"}`
+	if _, err := Render(writeSession(t, session.RefsFile, refs)); err == nil || strings.Contains(err.Error(), "-ingest") || !strings.Contains(err.Error(), "decisions") {
+		t.Errorf("ingest refuses to overwrite reviewed references: %v", err)
+	}
+}
 
 // repoPath is the fixture repository the sample session's references point
 // into. It is relative to the package directory, which is where go test runs.
@@ -81,7 +108,7 @@ func ref(id string) Ref {
 // there is nothing to hand over.
 func TestEligibilityRequiresConfirmedAndAnchored(t *testing.T) {
 	findings, verdicts := loadFixtureFindings(t)
-	got := eligible(findings, verdicts)
+	got, _ := analyze.ConfirmedFindings(findings, verdicts, hasAnchor)
 	var ids []string
 	for _, f := range got {
 		ids = append(ids, f.ID)
@@ -100,7 +127,7 @@ func TestEligibilityHonoursLastVerdict(t *testing.T) {
 		analyze.Verdict{Kind: "verdict", Finding: "F-001", Verdict: "rejected", At: "2026-09-13"},
 		analyze.Verdict{Kind: "verdict", Finding: "F-002", Verdict: "confirmed", At: "2026-09-13"},
 	)
-	got := eligible(findings, verdicts)
+	got, _ := analyze.ConfirmedFindings(findings, verdicts, hasAnchor)
 	var ids []string
 	for _, f := range got {
 		ids = append(ids, f.ID)
@@ -131,7 +158,7 @@ func TestHasAnchorDecidesOnRenderedForm(t *testing.T) {
 // with no anchor".
 func TestFindingCountsNamesAnchoredCount(t *testing.T) {
 	findings, verdicts := loadFixtureFindings(t)
-	got := findingCounts(findings, verdicts)
+	got := findingCounts(findings, analyze.EffectiveStatus(findings, verdicts))
 	want := "7 findings: 4 confirmed (2 with a selector or route), 1 unverified, 1 duplicate, 1 rejected"
 	if got != want {
 		t.Fatalf("findingCounts = %q, want %q", got, want)
@@ -230,8 +257,8 @@ func TestIDAndDecisionFlags(t *testing.T) {
 
 func TestClockRendersNegativeAndBounded(t *testing.T) {
 	for sec, want := range map[float64]string{22: "00:22", -61: "-01:01", -0.2: "00:00", 1e12: "--:--"} {
-		if got := clock(sec); got != want {
-			t.Errorf("clock(%v) = %q, want %q", sec, got, want)
+		if got := session.Clock(sec); got != want {
+			t.Errorf("session.Clock(%v) = %q, want %q", sec, got, want)
 		}
 	}
 }

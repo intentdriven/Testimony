@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/analyze"
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // snippetContext is how many lines either side of a reference's line the
@@ -20,8 +20,7 @@ import (
 const snippetContext = 2
 
 // ReviewOptions configures a `review -kind refs` run. It mirrors
-// drafttests.ReviewOptions where the two agree; there is no edit payload,
-// because a wrong path is rejected and a corrected one is ingested.
+// drafttests.ReviewOptions where the two agree. References have no edit payload.
 type ReviewOptions struct {
 	Dir      string    // session directory
 	Repo     string    // optional: the application's repository, read only, for the source snippet
@@ -30,6 +29,7 @@ type ReviewOptions struct {
 	In       io.Reader // interactive input
 	Out      io.Writer // status and prompts
 	IsTTY    bool      // whether In is an interactive terminal
+	Guided   bool      // explain choices and preview decisions in the interactive walk
 	Today    string    // ISO date stamped onto decisions (YYYY-MM-DD)
 }
 
@@ -44,7 +44,7 @@ func Review(opts ReviewOptions) error {
 		}
 		return fmt.Errorf("session directory: %w", err)
 	}
-	refs, decisions, err := loadRefs(opts.Dir)
+	refs, decisions, err := loadRefs(opts.Dir, session.Manifest{})
 	if err != nil {
 		return err
 	}
@@ -60,9 +60,9 @@ func Review(opts ReviewOptions) error {
 	}
 
 	if !opts.IsTTY {
-		fmt.Fprintln(opts.Out, "review: stdin is not a terminal; skipping the interactive walk "+
+		_, err := fmt.Fprintln(opts.Out, "review: stdin is not a terminal; skipping the interactive walk "+
 			"(use -ref R-NNN -decision accepted|rejected for a single decision).")
-		return nil
+		return err
 	}
 	return walk(opts, refs, decisions)
 }
@@ -71,12 +71,12 @@ func Review(opts ReviewOptions) error {
 // reference's finding: its quote and anchor are what the reviewer judges the
 // path against. They are context, not substance, so an unreadable or absent
 // findings.jsonl degrades to placeholders rather than blocking a decision.
-func findingsFor(dir string) []analyze.Finding {
+func findingsFor(dir string) map[string]*analyze.Finding {
 	_, findings, _, err := analyze.Load(dir)
 	if err != nil {
 		return nil
 	}
-	return findings
+	return analyze.FindingsByID(findings)
 }
 
 // singleDecision records one decision non-interactively.
@@ -101,8 +101,7 @@ func singleDecision(opts ReviewOptions, refs []Ref) error {
 	if err := AppendDecision(opts.Dir, rec, target); err != nil {
 		return err
 	}
-	fmt.Fprintln(opts.Out, describe(rec))
-	return nil
+	return session.ConfirmReview(opts.Out, describe(rec))
 }
 
 // errPersist marks an error that arose while writing a decision to disk, as
@@ -122,9 +121,12 @@ func walk(opts ReviewOptions, refs []Ref, decisions []Decision) error {
 		}
 	}
 	sort.Slice(queue, func(i, j int) bool { return queue[i].ID < queue[j].ID })
+	prompt := session.NewPrompt(opts.In, opts.Out)
+	prompt.Guided = opts.Guided
+	opts.Out = prompt
 	if len(queue) == 0 {
 		fmt.Fprintln(opts.Out, "No proposed references to review.")
-		return nil
+		return prompt.Err()
 	}
 	findings := findingsFor(opts.Dir)
 	var root *repoRoot
@@ -136,45 +138,45 @@ func walk(opts ReviewOptions, refs []Ref, decisions []Decision) error {
 		}
 	}
 
-	r := bufio.NewReader(opts.In)
 	for i, ref := range queue {
 		fmt.Fprintf(opts.Out, "\n(%d/%d) ", i+1, len(queue))
-		printRef(opts.Out, ref, findingByID(findings, ref.Finding), root)
+		printRef(opts.Out, ref, findings[session.SafeText(ref.Finding)], root)
 		for {
-			fmt.Fprint(opts.Out, "[a]ccept [r]eject [s]kip [q]uit: ")
-			choice, err := readLine(r)
-			if err != nil {
-				fmt.Fprintln(opts.Out, "\n(end of input) stopping.")
-				return nil
+			choice, ok := prompt.Choice("[a]ccept [r]eject [s]kip [q]uit: ", "Is this the right source location?",
+				session.Action{Label: "Accept", Meaning: "Keep this location"},
+				session.Action{Label: "Reject", Meaning: "Set aside"})
+			if !ok {
+				return prompt.Err()
 			}
-			done, quit, verr := applyChoice(opts, ref, choice)
+			done, quit, verr := applyChoice(opts, ref, choice, prompt)
 			if verr != nil {
-				if errors.Is(verr, errPersist) {
+				if errors.Is(verr, errPersist) || prompt.Err() != nil {
 					return verr
 				}
 				fmt.Fprintf(opts.Out, "  %v\n", verr)
 				continue
 			}
 			if quit {
-				return nil
+				return prompt.Err()
 			}
 			if done {
 				break
 			}
 		}
 	}
-	return nil
+	return prompt.Err()
 }
 
 // applyChoice handles one keystroke. done means advance to the next reference;
 // quit means stop the walk.
-func applyChoice(opts ReviewOptions, ref Ref, choice string) (done, quit bool, err error) {
+func applyChoice(opts ReviewOptions, ref Ref, choice string, prompt *session.Prompt) (done, quit bool, err error) {
+	rec := Decision{Kind: "decision", Ref: ref.ID, At: opts.Today}
 	trimmed := strings.TrimSpace(choice)
 	switch strings.ToLower(trimmed) {
 	case "a":
-		return true, false, record(opts, ref, Decision{Kind: "decision", Ref: ref.ID, Decision: "accepted", At: opts.Today})
+		rec.Decision = "accepted"
 	case "r":
-		return true, false, record(opts, ref, Decision{Kind: "decision", Ref: ref.ID, Decision: "rejected", At: opts.Today})
+		rec.Decision = "rejected"
 	case "s", "":
 		fmt.Fprintln(opts.Out, "  skipped.")
 		return true, false, nil
@@ -183,14 +185,17 @@ func applyChoice(opts ReviewOptions, ref Ref, choice string) (done, quit bool, e
 	default:
 		return false, false, fmt.Errorf("unrecognised choice %q", trimmed)
 	}
+	if save, quit := prompt.Confirm(ref.ID, rec.Decision); !save {
+		return false, quit, nil
+	}
+	return true, false, record(opts, ref, rec)
 }
 
 func record(opts ReviewOptions, judged Ref, rec Decision) error {
-	if err := AppendDecision(opts.Dir, rec, &judged); err != nil {
+	if err := appendDecision(opts.Dir, rec, &judged, rec.Ref); err != nil {
 		return fmt.Errorf("%w: %v", errPersist, err)
 	}
-	fmt.Fprintf(opts.Out, "  %s\n", describe(rec))
-	return nil
+	return session.ConfirmReview(opts.Out, "  "+describe(rec))
 }
 
 // AppendDecision appends one decision record to refs.jsonl without touching any
@@ -209,6 +214,10 @@ func record(opts ReviewOptions, judged Ref, rec Decision) error {
 // the gap while the walk blocks on the operator (permitted until the first
 // decision exists), and reference ids restart at R-001.
 func AppendDecision(dir string, d Decision, expect *Ref) error {
+	return appendDecision(dir, d, expect, "")
+}
+
+func appendDecision(dir string, d Decision, expect *Ref, pending string) error {
 	b, err := json.Marshal(d)
 	if err != nil {
 		return err
@@ -221,7 +230,7 @@ func AppendDecision(dir string, d Decision, expect *Ref) error {
 	}
 	if expect != nil {
 		judged := *expect
-		a.Verify = func(current io.Reader) error { return verifyTarget(current, d, judged) }
+		a.Verify = func(current io.Reader) error { return verifyTarget(current, d, judged, pending) }
 	}
 	return session.AppendRecord(a)
 }
@@ -229,18 +238,18 @@ func AppendDecision(dir string, d Decision, expect *Ref) error {
 // verifyTarget re-reads the references currently in the locked refs.jsonl and
 // confirms the decision d still applies to the reference expect — the one the
 // operator was shown.
-func verifyTarget(current io.Reader, d Decision, expect Ref) error {
-	refs, _, err := ParseRecords(current, session.RefsFile)
+func verifyTarget(current io.Reader, d Decision, expect Ref, pending string) error {
+	refs, _, err := parseRecords(current, session.RefsFile, session.SafeText(d.Ref), pending)
 	if err != nil {
 		return err
 	}
 	cur := refByID(refs, d.Ref)
 	if cur == nil {
-		return fmt.Errorf("reference %s is no longer in %s; it changed since review started — re-run `testimony review -kind refs`",
+		return fmt.Errorf("reference %s is no longer in %s; it changed since review started — re-run `testimony review refs`",
 			session.SafeText(d.Ref), session.RefsFile)
 	}
 	if !SameIdentity(*cur, expect) {
-		return fmt.Errorf("reference %s changed since review started (a re-ingest rewrote %s); re-run `testimony review -kind refs` before recording a decision",
+		return fmt.Errorf("reference %s changed since review started (a re-ingest rewrote %s); re-run `testimony review refs` before recording a decision",
 			session.SafeText(d.Ref), session.RefsFile)
 	}
 	return nil
@@ -260,7 +269,7 @@ func printRef(w io.Writer, r Ref, f *analyze.Finding, root *repoRoot) {
 		session.SafeText(r.ID), loc, orPlaceholder(r.Role, "no role"), session.SafeText(r.Finding))
 	if f != nil {
 		fmt.Fprintf(w, "  “%s”\n", orPlaceholder(f.Quote, "no quote"))
-		fmt.Fprintf(w, "  anchor: %s [%s]\n", anchorText(*f), clock(f.T))
+		fmt.Fprintf(w, "  anchor: %s [%s]\n", anchorText(*f), session.Clock(f.T))
 	} else {
 		fmt.Fprintln(w, "  (finding not readable)")
 	}
@@ -297,33 +306,37 @@ func snippet(root repoRoot, r Ref) []string {
 	if err != nil {
 		return []string{"(source unavailable: " + session.SafeText(err.Error()) + ")"}
 	}
-	f, err := session.OpenFileNoFollowRead(full)
+	f, size, err := session.OpenFileNoFollowReadSize(full)
 	if err != nil {
 		return []string{"(source unavailable: " + session.SafeText(err.Error()) + ")"}
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, session.MaxJSONLBytes+1))
-	if err != nil || len(data) > session.MaxJSONLBytes {
+	// Enforce the whole-file limit on the opened file even when the requested
+	// context is at the top. Only read through the last line we need.
+	if size > session.MaxJSONLBytes {
 		return []string{"(source unavailable: file too large to show)"}
 	}
-	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	if r.Line > len(lines) {
-		return []string{fmt.Sprintf("(source unavailable: line %d is past the end of the file, %d lines)", r.Line, len(lines))}
-	}
-	lo, hi := r.Line-snippetContext, r.Line+snippetContext
-	if lo < 1 {
-		lo = 1
-	}
-	if hi > len(lines) {
-		hi = len(lines)
-	}
+	input := &io.LimitedReader{R: f, N: session.MaxJSONLBytes + 1}
+	sc := bufio.NewScanner(input)
+	sc.Buffer(nil, session.MaxJSONLBytes+1)
 	var out []string
-	for n := lo; n <= hi; n++ {
+	n := 0
+	for n-r.Line < snippetContext && sc.Scan() {
+		n++
+		if n < r.Line-snippetContext {
+			continue
+		}
 		mark := " "
 		if n == r.Line {
 			mark = ">"
 		}
-		out = append(out, fmt.Sprintf("%s %4d  %s", mark, n, session.SafeText(lines[n-1])))
+		out = append(out, fmt.Sprintf("%s %4d  %s", mark, n, session.SafeText(sc.Text())))
+	}
+	if sc.Err() != nil || input.N == 0 {
+		return []string{"(source unavailable: file too large to show)"}
+	}
+	if r.Line > n {
+		return []string{fmt.Sprintf("(source unavailable: line %d is past the end of the file, %d lines)", r.Line, n)}
 	}
 	return out
 }
@@ -342,12 +355,4 @@ func orPlaceholder(s, placeholder string) string {
 		return placeholder
 	}
 	return t
-}
-
-func readLine(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
-	if err != nil && line == "" {
-		return "", err
-	}
-	return line, nil
 }

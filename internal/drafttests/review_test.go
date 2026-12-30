@@ -122,8 +122,7 @@ func TestSingleDecisionEdited(t *testing.T) {
 }
 
 // TestEditCannotNameFindingOrSessionOrSeverityOrQuoteOrID is AC3's second
-// mechanism: the edit object is a closed four-field subset decoded with
-// DisallowUnknownFields, so there is no path through which a human edit can
+// mechanism: the edit object is a closed four-field subset, so an edit cannot
 // re-point a draft at a different finding or session. Each is a hard error, not a
 // silently dropped key.
 func TestEditCannotNameFindingOrSessionOrSeverityOrQuoteOrID(t *testing.T) {
@@ -143,6 +142,82 @@ func TestEditCannotNameFindingOrSessionOrSeverityOrQuoteOrID(t *testing.T) {
 				t.Fatal("a refused edit still recorded a decision")
 			}
 		})
+	}
+}
+
+func TestEditRequiresExactlyOneObject(t *testing.T) {
+	const edit = `{"title":"A clearer title"}`
+	for _, trailing := range []string{`{"expected":"A second change"}`, "junk"} {
+		dir := ingestThree(t)
+		err := Review(ReviewOptions{
+			Dir: dir, Test: "T-001", Decision: "edited", Out: io.Discard,
+			EditIn: strings.NewReader(edit + "\n" + trailing),
+		})
+		if err == nil || !strings.Contains(err.Error(), "parse edit") {
+			t.Errorf("trailing %q: wanted a parse error, got %v", trailing, err)
+		}
+		if effective(t, dir)["T-001"].Value != "proposed" {
+			t.Errorf("trailing %q: a partial decision was recorded", trailing)
+		}
+	}
+	if _, err := ParseEdit(strings.NewReader(edit + " \r\n\t")); err != nil {
+		t.Fatalf("trailing JSON whitespace: %v", err)
+	}
+}
+
+func TestEditRejectsNullAlongsideValidChanges(t *testing.T) {
+	for _, name := range []string{"title", "steps", "expected", "observed"} {
+		t.Run(name, func(t *testing.T) {
+			dir := ingestThree(t)
+			other := "title"
+			if name == other {
+				other = "observed"
+			}
+			edit := fmt.Sprintf(`{"%s":null,"%s":"Change this too"}`, name, other)
+			err := Review(ReviewOptions{
+				Dir: dir, Test: "T-001", Decision: "edited", Out: io.Discard,
+				EditIn: strings.NewReader(edit),
+			})
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("want an error identifying the null %s, got %v", name, err)
+			}
+			if effective(t, dir)["T-001"].Value != "proposed" {
+				t.Error("a partial edit was recorded")
+			}
+		})
+	}
+}
+
+func TestEditRejectsRepeatedFields(t *testing.T) {
+	dir := ingestThree(t)
+	err := Review(ReviewOptions{
+		Dir: dir, Test: "T-001", Decision: "edited", Out: io.Discard,
+		EditIn: strings.NewReader(`{"title":"First","title":"Second"}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Errorf("want a duplicate field error, got %v", err)
+	}
+	if effective(t, dir)["T-001"].Value != "proposed" {
+		t.Error("an ambiguous edit was recorded")
+	}
+}
+
+func TestEditLimitsStepAllocations(t *testing.T) {
+	const count = 8192
+	edit := `{"steps":[` + strings.Repeat(`"Open settings",`, count-1) + `"Save"]}`
+	want := fmt.Sprintf("steps lists %d entries, exceeding the limit of %d", count, maxSteps)
+	allocs := testing.AllocsPerRun(3, func() {
+		if _, err := ParseEdit(strings.NewReader(edit)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("overlong edit: got %v, want %q", err, want)
+		}
+	})
+	if allocs >= count/2 {
+		t.Fatalf("allocated per step before refusing edit: %.0f allocations", allocs)
+	}
+	for _, data := range []string{`{"steps":["a"],"Steps":["b"]}`, `{"steps":null}`, `{"steps":[true]}`} {
+		if _, err := ParseEdit(strings.NewReader(data)); err == nil {
+			t.Errorf("accepted %s", data)
+		}
 	}
 }
 
@@ -413,6 +488,42 @@ func TestInteractiveEditWithNoChangesRecordsAccepted(t *testing.T) {
 	}
 }
 
+func TestInteractiveRetypedDraftRecordsAccepted(t *testing.T) {
+	for _, tc := range []struct{ name, answers string }{
+		{"same steps", "e\n\nOpen #general.\nClick Save.\n\n\n\nq\n"},
+		{"same text", "e\nSaving gives no confirmation\n\nThe save is confirmed on screen.\nNothing visibly changes.\nq\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := ingestThree(t)
+			var out bytes.Buffer
+			if err := Review(ReviewOptions{Dir: dir, In: strings.NewReader(tc.answers), Out: &out, IsTTY: true, Today: "2026-09-12"}); err != nil {
+				t.Fatal(err)
+			}
+			st := effective(t, dir)["T-001"]
+			if st.Value != "accepted" || st.Edit != nil || !strings.Contains(out.String(), "no changes; recorded as accepted.") {
+				t.Fatalf("unchanged draft recorded as %q", st.Value)
+			}
+		})
+	}
+}
+
+func TestUnchangedEditDoesNotClaimSuccessBeforeAppend(t *testing.T) {
+	dir := ingestThree(t)
+	shown, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown[0].Title = "Earlier draft"
+	var out bytes.Buffer
+	opts := ReviewOptions{Dir: dir, In: strings.NewReader("e\n\n\n\n\n"), Out: &out}
+	if err := walk(opts, shown[:1], nil); err == nil || !strings.Contains(err.Error(), "changed since") {
+		t.Fatalf("want a changed-draft error, got %v", err)
+	}
+	if strings.Contains(out.String(), "recorded") {
+		t.Errorf("failed append reported as accepted: %s", out.String())
+	}
+}
+
 func TestInteractiveSkipAndQuit(t *testing.T) {
 	dir := ingestThree(t)
 	var out bytes.Buffer
@@ -476,8 +587,8 @@ func TestInteractiveNoProposedDrafts(t *testing.T) {
 func TestReviewHintsIngestWhenTestsMissing(t *testing.T) {
 	dir := writeSession(t)
 	err := Review(ReviewOptions{Dir: dir, In: strings.NewReader(""), Out: io.Discard, IsTTY: true, Today: "2026-09-12"})
-	if err == nil || !strings.Contains(err.Error(), "testimony draft-tests -ingest") {
-		t.Fatalf("got %v, want a draft-tests -ingest hint", err)
+	if err == nil || !strings.Contains(err.Error(), "testimony draft tests -ingest") {
+		t.Fatalf("got %v, want a draft tests -ingest hint", err)
 	}
 }
 
@@ -490,7 +601,7 @@ func TestReviewRefusesNonexistentSessionDir(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error for a nonexistent session directory")
 	}
-	if strings.Contains(err.Error(), "draft-tests -ingest") {
+	if strings.Contains(err.Error(), "draft tests -ingest") {
 		t.Fatalf("a missing session directory must not be reported as an un-ingested one: %v", err)
 	}
 	if !strings.Contains(err.Error(), dir) {
@@ -588,5 +699,65 @@ func TestSingleDecisionRefusesEditOutsideEdited(t *testing.T) {
 	}
 	if _, decisions, _ := Load(dir); len(decisions) != 0 {
 		t.Fatal("a refused decision was recorded")
+	}
+}
+
+func TestGuidedDraftReviews(t *testing.T) {
+	dir := ingestThree(t)
+	var out bytes.Buffer
+	script := "1\ny\n2\nMore detail\n\n\n\nyes\nr\nback\nq\n"
+	err := Review(ReviewOptions{Dir: dir, In: strings.NewReader(script), Out: &out, IsTTY: true, Guided: true, Today: "2026-09-12"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisions := effective(t, dir)
+	if decisions["T-001"].Value != "accepted" || decisions["T-003"].Value != "proposed" {
+		t.Fatalf("decisions: %+v", decisions)
+	}
+	st := decisions["T-002"]
+	if st.Value != "edited" || st.Edit == nil || st.Edit.Title == nil || *st.Edit.Title != "More detail" {
+		t.Fatalf("saved edit: %+v", st)
+	}
+	got := out.String()
+	preview := strings.Index(got, "  More detail\n")
+	check := strings.Index(got, "Save T-002 as edited?")
+	saved := strings.Index(got, "recorded: T-002 edited")
+	if preview < 0 || check <= preview || saved <= check || !strings.Contains(got, "Save T-003 as rejected?") {
+		t.Errorf("missing review or preview before saving:\n%s", got)
+	}
+}
+
+func TestGuidedDraftUnsaved(t *testing.T) {
+	for _, script := range []string{"a\n", "r\nq\n", "e\n\n\n\n\n\nq\n", "edit\nOther title\n\n\n\n"} {
+		dir := ingestThree(t)
+		var out bytes.Buffer
+		if err := Review(ReviewOptions{Dir: dir, In: strings.NewReader(script), Out: &out, IsTTY: true, Guided: true, Today: "2026-09-12"}); err != nil {
+			t.Fatal(err)
+		}
+		if effective(t, dir)["T-001"].Value != "proposed" || strings.Contains(out.String(), "recorded") {
+			t.Fatalf("decision with %q was not confirmed:\n%s", script, out.String())
+		}
+	}
+}
+
+func TestGuidedDraftBackRestoresOriginal(t *testing.T) {
+	dir := ingestThree(t)
+	var out bytes.Buffer
+	script := "edit\nDiscarded title\nDifferent step\n\nNew expectation\nNew observation\nb\naccept\ny\nq\n"
+	if err := Review(ReviewOptions{Dir: dir, In: strings.NewReader(script), Out: &out, IsTTY: true, Guided: true, Today: "2026-12-28"}); err != nil {
+		t.Fatal(err)
+	}
+	_, back, ok := strings.Cut(out.String(), "Save T-001 as edited?")
+	original, _, prompted := strings.Cut(back, "Is this a useful regression test?")
+	if !ok || !prompted || !strings.Contains(original, "Saving gives no confirmation") ||
+		!strings.Contains(original, "Click Save.") || strings.Contains(original, "Discarded title") {
+		t.Errorf("the next choice needs to show the original draft after Back:\n%s", out.String())
+	}
+	_, history, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 1 || history[0].Test != "T-001" || history[0].Decision != "accepted" || history[0].Edit != nil {
+		t.Fatalf("decision history after Back and accept: %+v", history)
 	}
 }

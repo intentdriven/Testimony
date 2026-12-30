@@ -1,8 +1,8 @@
 # `testimony analyze`
 
-The first-pass analysis layer, in two host-delegated halves. The repository's
-oracle is host-delegated: the CLI never calls a model, holds no keys, and adds
-no network dependency. So `analyze` first *emits* a self-contained analysis
+A separate host handles first-pass analysis. The analysis command holds no
+model credentials and sends no requests over the network.
+`analyze` first *emits* a self-contained analysis
 request — a versioned rubric plus the session's timeline — that any agent host
 (or a human) runs to produce a JSON answer; then `analyze -ingest` validates
 that answer field-by-field and writes `findings.jsonl`. Ingest is the sole
@@ -15,7 +15,7 @@ page ([`../05-internals/02-schemas.md`](../05-internals/02-schemas.md)).
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-session` | (required) | session directory |
+| `-session` | *(inferred)* | Session directory. Omit inside a directory with a Testimony session manifest. |
 | `-out` | *(stdout)* | write the emitted request to `FILE` instead of stdout (emit mode) |
 | `-ingest` | *(off)* | validate the answer JSON at `FILE` (or `-` for stdin) into `findings.jsonl` (ingest mode) |
 | `-backend` | *(unrecorded)* | record which backend answered the request: `local` or `cloud` (ingest mode) |

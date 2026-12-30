@@ -1,11 +1,12 @@
 package analyze
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // maxEvidence caps how many ids one finding may cite. A genuine finding anchors
@@ -20,8 +21,8 @@ const maxEvidence = 64
 // set, the text of each spoken utterance (for verbatim quote matching), the
 // event selector/route sets, and the session's end time.
 type timelineIndex struct {
-	ids       map[string]bool
-	uttText   map[string]string
+	positions entryPositions
+	uttText   map[int]string
 	selectors map[string]bool
 	routes    map[string]bool
 	start     float64
@@ -41,28 +42,30 @@ type timelineIndex struct {
 // on ordinary text, so this changes nothing for a normal session and only closes
 // the shown-vs-validated gap on control-character-bearing (i.e. hostile or
 // hand-edited) transcripts.
-func indexTimeline(entries []timeline.Entry) timelineIndex {
+func indexTimeline(input *session.RecordSource) (timelineIndex, error) {
 	idx := timelineIndex{
-		ids:       map[string]bool{},
-		uttText:   map[string]string{},
+		positions: entryPositions{},
+		uttText:   map[int]string{},
 		selectors: map[string]bool{},
 		routes:    map[string]bool{},
 	}
-	for i, e := range entries {
-		// An empty id cannot be cited unambiguously — ingest's own duplicate-id
-		// scan (ingest.go) and merge's timeline-id scan both skip it for the same
-		// reason. Indexing it here would let an evidence citation of "" pass the
-		// "found in the timeline" check merely because some id-less entry exists,
-		// rather than because the cited id was ever a real anchor.
-		if id := session.SafeText(e.ID); id != "" {
-			idx.ids[id] = true
+	// The scanner owns the payload maps. Keep only immutable strings
+	// and scalar bounds. Structural errors take precedence over duplicate
+	// IDs, as in LoadTimeline.
+	var idErr error
+	err := timeline.ScanSource(context.Background(), input, func(e timeline.Entry, n int) {
+		if idErr != nil {
+			return
+		}
+		if idErr = idx.positions.add(e.ID, n); idErr != nil {
+			return
 		}
 		end := e.T
 		switch e.Src {
 		case "speech":
 			end = timeline.SpeechEnd(e)
 			if s, ok := e.Payload["text"].(string); ok {
-				idx.uttText[session.SafeText(e.ID)] = session.SafeText(s)
+				idx.uttText[n] = session.SafeText(s)
 			}
 		case "event":
 			// As with ids above: gate on the SafeText form, not the raw one. An
@@ -86,7 +89,7 @@ func indexTimeline(entries []timeline.Entry) timelineIndex {
 		// at negative session-relative time (a recording predating t0, audio-only).
 		// Growing from the zero value 0 would floor the end at 0 and admit a finding
 		// anchored after the real (negative) session end.
-		if i == 0 || end > idx.end {
+		if n == 1 || end > idx.end {
 			idx.end = end
 		}
 		// Track the earliest entry start so the finding-time lower bound matches
@@ -95,11 +98,17 @@ func indexTimeline(entries []timeline.Entry) timelineIndex {
 		// (deriveOffset), so transcript.jsonl and the merged timeline legitimately
 		// carry negative session-relative times. Hard-coding 0 as the floor would
 		// reject a faithful finding anchored to such an utterance.
-		if i == 0 || e.T < idx.start {
+		if n == 1 || e.T < idx.start {
 			idx.start = e.T
 		}
+	})
+	if err != nil {
+		return timelineIndex{}, err
 	}
-	return idx
+	if idErr != nil {
+		return timelineIndex{}, idErr
+	}
+	return idx, nil
 }
 
 // positioned pairs a decoded finding with at: its 1-based position in the
@@ -108,8 +117,9 @@ func indexTimeline(entries []timeline.Entry) timelineIndex {
 // pairing is what lets an error say "finding #3" and mean the third finding in
 // the answer, which is the only index the operator can count to.
 type positioned struct {
-	finding Finding
-	at      int
+	finding        Finding
+	at             int
+	excessEvidence int
 }
 
 // findingLabel names a finding in an error message: its own id when that id is
@@ -166,36 +176,43 @@ func validate(findings []positioned, idx timelineIndex) []error {
 		}
 
 		// evidence: non-empty, every id real, at least one spoken (utt-*) anchor.
-		hasUtt := false
-		var uttTexts []string
-		if len(f.Evidence) == 0 {
+		hasUtt, matched := false, false
+		var foreignQuoteID string
+		quote := session.SafeText(f.Quote)
+		emptyQuote := strings.TrimSpace(quote) == ""
+		if p.excessEvidence != 0 {
+			errs = append(errs, fmt.Errorf("%s: evidence lists %d ids, exceeding the limit of %d", label, p.excessEvidence, maxEvidence))
+		} else if len(f.Evidence) == 0 {
 			errs = append(errs, fmt.Errorf("%s: evidence must be non-empty", label))
-		}
-		if len(f.Evidence) > maxEvidence {
-			errs = append(errs, fmt.Errorf("%s: evidence lists %d ids, exceeding the limit of %d", label, len(f.Evidence), maxEvidence))
 		}
 		for _, id := range f.Evidence {
 			// Match against the SafeText form the index holds — the form the agent
 			// was shown (see indexTimeline). The id is normalised once here so the
 			// utt-* anchor test and the uttText lookup agree with the id set.
 			nid := session.SafeText(id)
-			if !idx.ids[nid] {
+			pos := idx.positions[nid]
+			if pos == 0 {
 				errs = append(errs, fmt.Errorf("%s: evidence id %q not found in the timeline", label, id))
 				continue
 			}
-			if strings.HasPrefix(nid, "utt-") {
-				hasUtt = true
-				if txt, ok := idx.uttText[nid]; ok {
-					uttTexts = append(uttTexts, txt)
+			anchor := strings.HasPrefix(nid, "utt-")
+			hasUtt = hasUtt || anchor
+			// An imported transcript can carry a different ID format.
+			// Distinguish a real quote on that speech from an absent quote.
+			if !matched && !emptyQuote && strings.Contains(idx.uttText[pos], quote) {
+				if anchor {
+					matched = true
+				} else if foreignQuoteID == "" {
+					foreignQuoteID = nid
 				}
 			}
 		}
-		if len(f.Evidence) > 0 && !hasUtt {
+		if len(f.Evidence) > 0 && !hasUtt && foreignQuoteID == "" {
 			errs = append(errs, fmt.Errorf("%s: evidence must include at least one utt-* (a spoken anchor)", label))
 		}
 
 		// quote: non-empty and a verbatim substring of one cited evidence
-		// utterance's text. Both sides are compared in SafeText form (uttTexts is
+		// utterance's text. Both sides are compared in SafeText form (uttText is
 		// already sanitised via the index): the agent copies the quote from the
 		// sanitised request, so validating against the raw utterance would reject an
 		// honest verbatim copy whenever the utterance carried a stripped character.
@@ -211,9 +228,11 @@ func validate(findings []positioned, idx timelineIndex) []error {
 		// whitespace. Judge emptiness after trimming, so a quote that sanitises to
 		// nothing-but-whitespace is rejected before the substring test it would
 		// trivially satisfy.
-		if strings.TrimSpace(session.SafeText(f.Quote)) == "" {
+		if emptyQuote {
 			errs = append(errs, fmt.Errorf("%s: quote must be non-empty", label))
-		} else if !containsAny(uttTexts, session.SafeText(f.Quote)) {
+		} else if !matched && foreignQuoteID != "" {
+			errs = append(errs, fmt.Errorf("%s: quote matches speech %q, but analysis requires a spoken utt-* anchor. Give that utterance a unique ID such as utt-001 in %s, rerun testimony merge and update the citation", label, foreignQuoteID, session.TranscriptFile))
+		} else if !matched && p.excessEvidence == 0 {
 			errs = append(errs, fmt.Errorf("%s: quote is not a verbatim substring of any cited evidence utterance", label))
 		}
 
@@ -229,13 +248,4 @@ func validate(findings []positioned, idx timelineIndex) []error {
 		}
 	}
 	return errs
-}
-
-func containsAny(texts []string, sub string) bool {
-	for _, t := range texts {
-		if strings.Contains(t, sub) {
-			return true
-		}
-	}
-	return false
 }

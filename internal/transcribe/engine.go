@@ -9,9 +9,13 @@ import (
 // whisperCppBinary is whisper.cpp's CLI as installed by Homebrew.
 const whisperCppBinary = "whisper-cli"
 
-const installGuidance = `no ASR engine found on PATH; install one:
-  whisperx (word-level timestamps, preferred):  uv tool install whisperx   (or: pipx install whisperx)
-  whisper.cpp (segment-level):                  brew install whisper-cpp   (a ggml model file is also needed; see -model)`
+const installWhisperCpp = "With Homebrew, run brew install whisper.cpp. You also need a ggml model file (see -model)"
+
+const installGuidance = `no ASR engine found on PATH. Install one of these tools.
+  WhisperX (word-level timestamps, preferred)
+    uv tool install whisperx  (or pipx install whisperx)
+  whisper.cpp (segment-level timestamps)
+    Add ` + whisperCppBinary + ` to PATH. ` + installWhisperCpp
 
 // detectEngine resolves the -engine flag to a concrete engine and binary.
 // "auto" prefers whisperx (word-level timestamps) over whisper-cli; an
@@ -35,7 +39,7 @@ func detectEngine(pref string) (engine, bin string, err error) {
 	case EngineWhisperCpp:
 		p, err := exec.LookPath(whisperCppBinary)
 		if err != nil {
-			return "", "", fmt.Errorf("%s not found on PATH: brew install whisper-cpp (a ggml model file is also needed; see -model)", whisperCppBinary)
+			return "", "", fmt.Errorf("%s not found on PATH. %s", whisperCppBinary, installWhisperCpp)
 		}
 		return EngineWhisperCpp, p, nil
 	default:

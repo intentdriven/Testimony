@@ -5,7 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/analyze"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // Render returns the accepted test plan as Markdown: one test-case block per
@@ -25,35 +26,31 @@ func Render(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	findings, _, err := loadFindings(dir)
+	findings, _, err := analyze.LoadFindings(dir)
 	if err != nil {
 		return "", err
 	}
-	drafts, decisions, err := loadDrafts(dir)
+	drafts, decisions, err := loadDrafts(dir, man)
 	if err != nil {
 		return "", err
 	}
 	eff := EffectiveStatus(drafts, decisions)
 
-	// One entry per rendered block: the draft with its winning edit applied, and
-	// the decision that admitted it. The edit is applied to a copy here; the draft
-	// line on disk is untouched, which is what keeps its link fields unreachable.
-	type block struct {
-		draft  Draft
-		status Status
-	}
-	var plan []block
-	for _, d := range drafts {
+	// Sort pointers so a long plan doesn't copy every draft and decision
+	// into a second collection. Apply each edit when writing its block.
+	var plan []*Draft
+	for i := range drafts {
+		d := &drafts[i]
 		st := eff[d.ID]
 		if st.Value != "accepted" && st.Value != "edited" {
 			continue
 		}
-		plan = append(plan, block{draft: st.Edit.Apply(d), status: st})
+		plan = append(plan, d)
 	}
 	if len(plan) == 0 {
-		return "", noAcceptedDrafts(dir, drafts, decisions)
+		return "", noAcceptedDrafts(dir, eff)
 	}
-	sort.SliceStable(plan, func(i, j int) bool { return plan[i].draft.ID < plan[j].draft.ID })
+	sort.SliceStable(plan, func(i, j int) bool { return plan[i].ID < plan[j].ID })
 
 	// Every inserted value is untrusted (a draft in an exchanged session is
 	// attacker-authorable) and this document is one the operator pastes into their
@@ -61,17 +58,24 @@ func Render(dir string) (string, error) {
 	// (session.SafeInline) wherever the value renders as prose, and mdCode inside
 	// a code span, where a backslash escape does not apply and a stray backtick
 	// would close the span early and let the tail render as active markup.
-	var b strings.Builder
+	var b session.ModelDocument
+	// Allow for each block's headings, source, decision and a short step.
+	b.Grow(min(session.MaxJSONLBytes, 320*len(plan)))
 	fmt.Fprintf(&b, "# Regression tests — %s\n\n", mdOrNone(man.Session))
 	fmt.Fprintf(&b, "Drafted from confirmed findings in session %s (app %s, participant %s). %d of %d drafts accepted.\n\n",
 		codeOrNone(man.Session), codeOrNone(man.App), codeOrNone(man.Participant), len(plan), len(drafts))
 
-	for k, blk := range plan {
-		d, st := blk.draft, blk.status
-		f := findingByID(findings, d.Finding)
+	byID := analyze.FindingsByID(findings)
+	for k, raw := range plan {
+		if b.Err() != nil {
+			return b.Result()
+		}
+		st := eff[raw.ID]
+		d := st.Edit.Apply(*raw)
+		f := byID[session.SafeText(d.Finding)]
 		typ, at := "—", "--:--"
 		if f != nil {
-			typ, at = mdOrDash(f.Type), clock(f.T)
+			typ, at = mdOrDash(f.Type), session.Clock(f.T)
 		}
 		fmt.Fprintf(&b, "## %s — %s\n\n", mdInline(d.ID), mdOrPlaceholder(d.Title, "no title"))
 		fmt.Fprintf(&b, "- **Source:** finding %s (%s, severity %d) in session %s, at [%s]\n",
@@ -80,6 +84,9 @@ func Render(dir string) (string, error) {
 
 		b.WriteString("**Steps**\n\n")
 		for n, s := range d.Steps {
+			if b.Err() != nil {
+				return b.Result()
+			}
 			fmt.Fprintf(&b, "%d. %s\n", n+1, mdOrPlaceholder(s, "—"))
 		}
 		b.WriteString("\n")
@@ -90,7 +97,7 @@ func Render(dir string) (string, error) {
 			b.WriteString("\n")
 		}
 	}
-	return b.String(), nil
+	return b.Result()
 }
 
 // mdInline neutralises the inline Markdown an attacker-authored draft could

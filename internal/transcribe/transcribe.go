@@ -10,6 +10,8 @@
 package transcribe
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,8 +22,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // Engine names accepted by Options.Engine.
@@ -46,6 +48,17 @@ type Options struct {
 	Log        io.Writer
 }
 
+// Engine JSON can include word-level metadata and a second copy of the
+// transcript. Leave headroom over the published JSONL file limit.
+func readEngineOutput(path string) ([]byte, error) {
+	const limit = 64 << 20
+	data, err := session.ReadFileNoFollow(path, limit)
+	if errors.Is(err, session.ErrFileTooLarge) {
+		return nil, fmt.Errorf("recognizer output exceeds %d MiB. Use a shorter recording", limit>>20)
+	}
+	return data, err
+}
+
 // segment is an engine-neutral transcription segment, times on the audio
 // clock (seconds from the start of the recording).
 type segment struct {
@@ -57,6 +70,44 @@ type segment struct {
 // Run performs the full pipeline and returns the number of utterances
 // written to transcript.jsonl in the session directory.
 func Run(opts Options) (int, error) {
+	return run(context.Background(), opts, false)
+}
+
+// NewTranscript creates a transcript and its timeline together from saved audio.
+// A browser click must never replace existing text or reviewed evidence.
+func NewTranscript(ctx context.Context, dir, model, language string) (int, error) {
+	return run(ctx, Options{SessionDir: dir, Engine: EngineWhisperCpp, Model: model, Language: language, Log: io.Discard}, true)
+}
+
+// ErrExistingEvidence means the session already has a transcript or findings.
+var ErrExistingEvidence = errors.New("this session already contains evidence that a new transcription would replace")
+
+// ErrTranscriptOutput identifies a blocked transcript destination before recognition.
+var ErrTranscriptOutput = errors.New("write transcript")
+
+// ErrEnglishOnly means the chosen model cannot recognize the chosen language.
+var ErrEnglishOnly = errors.New("English only")
+
+// checkLanguage refuses an English-only model for any other language. Both
+// engines switch such a run to English and exit 0, which would put words the
+// participant never said into the evidence. Automatic detection is refused
+// too, because these models cannot detect a language.
+func checkLanguage(engine, model, language string) error {
+	if l := strings.TrimSpace(language); strings.EqualFold(l, "en") || strings.EqualFold(l, "english") {
+		return nil
+	}
+	english := strings.HasSuffix(model, ".en")
+	if engine == EngineWhisperCpp {
+		english = englishOnlyFile(model)
+	}
+	if !english {
+		return nil
+	}
+	return fmt.Errorf("the speech model %q recognizes %w, and the chosen language is %q. Use a multilingual model such as -model large-v3-turbo, or pass -language en for English speech",
+		filepath.Base(model), ErrEnglishOnly, language)
+}
+
+func run(ctx context.Context, opts Options, newOnly bool) (int, error) {
 	// Default the log sink as record.Run does, so a caller that leaves Log nil
 	// gets progress on stderr instead of a panic at the first status line.
 	if opts.Log == nil {
@@ -66,20 +117,16 @@ func Run(opts Options) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	engine, bin, err := detectEngine(opts.Engine)
+	lock, err := session.LockPipeline(opts.SessionDir)
 	if err != nil {
 		return 0, err
 	}
-	if engine == EngineWhisperCpp {
-		// Known-in-advance from opts.Model alone, with no dependency on the
-		// session or the conversion below — whisper.cpp never auto-downloads
-		// a model, so a missing one is the ordinary first-run failure, not an
-		// edge case. Refusing it here, before anything touches audio.wav,
-		// keeps it in the same "resolve first" invariant as the offset and
-		// sidecar refusals below: a refused run leaves the session
-		// byte-for-byte as it found it.
-		if _, err := resolveModel(opts.Model); err != nil {
-			return 0, err
+	defer lock.Close()
+	if newOnly {
+		for _, file := range []string{session.TranscriptFile, session.FindingsFile} {
+			if _, err := os.Lstat(filepath.Join(opts.SessionDir, file)); !errors.Is(err, os.ErrNotExist) {
+				return 0, ErrExistingEvidence
+			}
 		}
 	}
 
@@ -101,20 +148,19 @@ func Run(opts Options) (int, error) {
 		return 0, err
 	}
 
-	// Resolve the offset BEFORE the conversion replaces audio.wav. Resolution
-	// reads only the manifest and the external recording, so it can run first —
-	// and it must, because every way it fails (an unusable manifest t0, an
-	// implausible derived offset) refuses the run. Converting first destroyed the
-	// session's record-origin capture and left no sidecar behind, so the session
-	// became indistinguishable from one recorded here (no sidecar ⇒ captured at
-	// t0, docs/reference/session-directory.md): the next bare `transcribe` took
-	// the in-place branch, reported "captured at t0", and wrote a silently
-	// time-shifted transcript at exit 0. A refused run now leaves the session
-	// byte-for-byte as it found it.
-	offset, provenance, err := resolveOffset(opts, man, external)
-	if err != nil {
-		return 0, err
+	// Check the recording and destination before sending the operator to
+	// install a recognizer or spending time on conversion and inference.
+	// Publication rechecks the destination if it changes during the run.
+	if _, err := session.CheckOutput(filepath.Join(opts.SessionDir, session.TranscriptFile)); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrTranscriptOutput, err)
 	}
+	if newOnly {
+		// The browser publishes a matching timeline in the same operation.
+		if err := timeline.CheckDestination(opts.SessionDir); err != nil {
+			return 0, err
+		}
+	}
+
 	// An external recording's audio.wav is NOT captured at t0, and disk bytes
 	// cannot distinguish it from a record-origin audio.wav. Persist the offset
 	// beside audio.wav so a later bare `transcribe` (a re-run with a different
@@ -134,75 +180,75 @@ func Run(opts Options) (int, error) {
 			return 0, err
 		}
 	}
-	if external {
-		// The sidecar is persisted BETWEEN the conversion producing its temp
-		// file and the rename that replaces audio.wav, for the same reason the
-		// offset resolution above runs first: the sidecar write is the last
-		// remaining refusal, and refusing after the rename destroyed the
-		// record-origin capture at exit 1 with no offset recorded. Written in
-		// this order, a refused sidecar aborts with the session byte-for-byte
-		// as it was found; and if the rename itself then fails, the sidecar is
-		// rolled back so the session never claims a persisted offset for audio
-		// that was never converted — which would prime every later bare run to
-		// shift a record-origin capture at exit 0.
-		//
-		// The prior-bytes capture is bounded like every other untrusted read on
-		// the session surface: a received session can ship an arbitrarily large
-		// file at this name, and an unbounded ReadAll buffered it whole before
-		// the conversion even started. Three prior states drive the rollback:
-		// absent (remove the sidecar this run wrote), captured (restore the
-		// prior bytes), and present-but-uncapturable — over the cap, or a read
-		// the no-follow guard refuses — where the rollback must NOT remove:
-		// deleting a sidecar this run did not create would relabel external
-		// audio as record-origin, the exact silent shift the sidecar prevents.
-		sidecar := filepath.Join(opts.SessionDir, session.AudioOffsetFile)
-		var prior []byte
-		priorExists := false
-		priorCaptured := false
-		if f, rerr := session.OpenFileNoFollowRead(sidecar); rerr == nil {
-			priorExists = true
-			if b, rerr := io.ReadAll(io.LimitReader(f, maxOffsetSidecarBytes+1)); rerr == nil && len(b) <= maxOffsetSidecarBytes {
-				prior, priorCaptured = b, true
-			}
-			f.Close()
-		} else if !errors.Is(rerr, os.ErrNotExist) {
-			priorExists = true
-		}
-		wrote := false
-		convErr := convertAudio(opts.Audio, wav, func() error {
-			if werr := writeOffsetSidecar(opts.SessionDir, offset, provenance); werr != nil {
-				return fmt.Errorf("persist audio offset: %w", werr)
-			}
-			wrote = true
-			return nil
-		})
-		if convErr != nil {
-			if wrote {
-				switch {
-				case priorCaptured:
-					_ = session.WriteFileAtomicNoFollow(sidecar, prior, 0o644)
-				case !priorExists:
-					_ = os.Remove(sidecar)
-				}
-				// priorExists && !priorCaptured: the sidecar this run wrote stays —
-				// restoring is impossible and removing would erase the one durable
-				// fact still true of the session, that audio.wav is external.
-			}
-			return 0, convErr
-		}
-	} else if persist {
-		if err := writeOffsetSidecar(opts.SessionDir, offset, provenance); err != nil {
+	if persist {
+		if _, err := session.CheckOutput(filepath.Join(opts.SessionDir, session.AudioOffsetFile)); err != nil {
 			return 0, fmt.Errorf("persist audio offset: %w", err)
 		}
 	}
-	fmt.Fprintf(opts.Log, "offset: %+.2fs (%s)\n", offset, provenance)
+	if external {
+		if _, err := session.CheckOutput(wav); err != nil {
+			return 0, err
+		}
+	}
+
+	engine, bin, err := detectEngine(opts.Engine)
+	if err != nil {
+		return 0, err
+	}
+	if engine == EngineWhisperCpp {
+		opts.Model, err = resolveModel(opts.Model)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if err := checkLanguage(engine, opts.Model, opts.Language); err != nil {
+		return 0, err
+	}
+	// Offset derivation depends only on the manifest and original recording.
+	// A failed derivation can therefore stop before conversion starts.
+	offset, provenance, err := resolveOffset(opts, man, external)
+	if err != nil {
+		return 0, err
+	}
+
+	// Work in a private directory on the session filesystem. ASR sees the
+	// canonical basename, while the existing recording stays in place until
+	// the transcript and offset are ready for publication.
+	dest := opts.SessionDir
+	if persist || newOnly {
+		dest, err = os.MkdirTemp(opts.SessionDir, ".transcribe-*")
+		if err != nil {
+			return 0, err
+		}
+		// Never remove a backup left by an unsuccessful rollback.
+		defer os.Remove(dest)
+		for _, name := range []string{session.AudioFile, session.AudioOffsetFile, session.TranscriptFile, session.TimelineFile, session.InteractionsFile, session.ManifestFile} {
+			defer os.Remove(filepath.Join(dest, name))
+		}
+		if newOnly {
+			if err := stageInputs(opts.SessionDir, dest, man); err != nil {
+				if errors.Is(err, session.ErrFileTooLarge) {
+					// Only the interactions and timeline are read while staging.
+					return 0, fmt.Errorf("%w: %w", session.ErrJSONLFileLimit, err)
+				}
+				return 0, err
+			}
+		}
+		if external {
+			wav = filepath.Join(dest, session.AudioFile)
+			if err := convertAudio(opts.Audio, wav); err != nil {
+				return 0, err
+			}
+		}
+	}
+	fmt.Fprintf(opts.Log, "offset: %s (%s)\n", session.FormatOffset(offset), provenance)
 
 	var segs []segment
 	switch engine {
 	case EngineWhisperX:
 		segs, err = runWhisperX(bin, wav, opts)
 	case EngineWhisperCpp:
-		segs, err = runWhisperCpp(bin, wav, opts)
+		segs, err = runWhisperCpp(ctx, bin, wav, opts)
 	}
 	if err != nil {
 		return 0, err
@@ -213,21 +259,85 @@ func Run(opts Options) (int, error) {
 		return 0, err
 	}
 	if len(utts) == 0 {
-		// WriteJSONL opens with O_TRUNC: writing zero utterances would silently
-		// destroy a transcript.jsonl a prior run already produced (a re-run with a
-		// different -model or -language, say) and report success. analyze.Ingest
-		// refuses the identical shape — an answer with no findings — for the same
-		// reason; transcribe is the sibling writer that lacked the guard.
+		// Keep a prior transcript if the engine yields no usable speech.
 		return 0, fmt.Errorf("engine returned no utterances; refusing to overwrite %s", session.TranscriptFile)
 	}
-	if err := checkEntriesFit(utts); err != nil {
+	if !newOnly {
+		if err := timeline.CheckTranscriptionSize(opts.SessionDir, man, utts); err != nil {
+			return 0, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	out := filepath.Join(opts.SessionDir, session.TranscriptFile)
-	if err := session.WriteJSONL(out, utts); err != nil {
+	if err := session.WriteJSONL(filepath.Join(dest, session.TranscriptFile), utts); err != nil {
 		return 0, fmt.Errorf("write transcript: %w", err)
 	}
+	if newOnly {
+		if _, _, err := timeline.Merge(dest); err != nil {
+			return 0, err
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if err := session.Publish(opts.SessionDir, dest, session.TranscriptFile, session.TimelineFile); err != nil {
+			return 0, fmt.Errorf("publish transcript and timeline: %w", err)
+		}
+	}
+	if persist {
+		if err := writeOffsetSidecar(dest, offset, provenance); err != nil {
+			return 0, fmt.Errorf("persist audio offset: %w", err)
+		}
+		names := []string{session.TranscriptFile, session.AudioOffsetFile}
+		if external {
+			names = append(names, session.AudioFile)
+		}
+		if err := session.Publish(opts.SessionDir, dest, names...); err != nil {
+			return 0, fmt.Errorf("publish transcription: %w", err)
+		}
+	}
 	return len(utts), nil
+}
+
+// stageInputs works under the session lock. Only replace an events-only
+// timeline if we can reproduce every byte from the retained interactions.
+// In particular, a missing transcript is not proof that a timeline lacks speech.
+func stageInputs(dir, stage string, m session.Manifest) error {
+	if err := session.SaveManifest(stage, m); err != nil {
+		return err
+	}
+	events, err := session.ReadFileNoFollow(filepath.Join(dir, session.InteractionsFile), session.MaxJSONLBytes)
+	if err == nil {
+		if err := session.WriteFileNoFollow(filepath.Join(stage, session.InteractionsFile), events, 0600); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	before, err := session.ReadFileNoFollow(filepath.Join(dir, session.TimelineFile), session.MaxJSONLBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		// A CLI capture can reach the library before its first merge.
+		// Reject unusable events before spending time on recognition.
+		if len(events) != 0 {
+			_, _, err := timeline.CheckInputs(stage, m)
+			return err
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, _, err := timeline.Merge(stage); err != nil {
+		return err
+	}
+	rebuilt, err := session.ReadFileNoFollow(filepath.Join(stage, session.TimelineFile), session.MaxJSONLBytes)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(before, rebuilt) {
+		return ErrExistingEvidence
+	}
+	return nil
 }
 
 // checkSessionAudio validates the in-place audio.wav before its path is handed
@@ -266,8 +376,15 @@ func checkSessionAudio(wav, sessionDir string) error {
 	if fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing to read %s: it is a symlink", wav)
 	}
+	return checkRecording(wav, fi)
+}
+
+func checkRecording(name string, fi os.FileInfo) error {
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("refusing to read %s: it is not a regular file", wav)
+		return fmt.Errorf("refusing to read %s: it is not a regular file", name)
+	}
+	if fi.Size() == 0 {
+		return fmt.Errorf("%s is empty; pass a recording with audio via -audio FILE", name)
 	}
 	return nil
 }
@@ -400,14 +517,15 @@ func CheckOffset(v float64) error {
 	return nil
 }
 
-// writeOffsetSidecar persists offset (with its provenance, for the operator)
-// beside audio.wav. The write is atomic (temp + rename) as well as
-// no-follow: a plain truncating write destroyed the prior sidecar's bytes
-// before writing the new ones, so a write failure in between left a
-// truncated sidecar behind — and because the caller's rollback triggers only
-// on a write that SUCCEEDED before the conversion failed, that truncated
-// file was never restored: every later bare transcribe then refused on the
-// unreadable sidecar, with the prior offset unrecoverable from the session.
+// SaveAudioOffset records the user-supplied alignment for an imported recording.
+func SaveAudioOffset(dir string, seconds float64) error {
+	if err := CheckOffset(seconds); err != nil {
+		return err
+	}
+	return writeOffsetSidecar(dir, seconds, "from audio import")
+}
+
+// writeOffsetSidecar writes the offset and its provenance atomically.
 func writeOffsetSidecar(dir string, offset float64, provenance string) error {
 	b, err := json.Marshal(offsetSidecar{OffsetSeconds: &offset, Provenance: provenance})
 	if err != nil {
@@ -432,6 +550,13 @@ func offsetSidecarExists(dir string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// AudioOffset returns the offset used to place playback on the session clock.
+// Capture starts at zero unless the session carries an explicit sidecar.
+func AudioOffset(dir string) (float64, error) {
+	offset, _, _, err := readOffsetSidecar(dir)
+	return offset, err
 }
 
 // readOffsetSidecar reads the offset sidecar if present. ok is false with no
@@ -479,7 +604,7 @@ func readOffsetSidecar(dir string) (offset float64, provenance string, ok bool, 
 	if math.Abs(offset) > maxOffsetSeconds {
 		return 0, "", false, offsetSidecarErr(fmt.Errorf("offset_seconds %+.2fs exceeds %g in magnitude", offset, maxOffsetSeconds))
 	}
-	return offset, fmt.Sprintf("persisted: audio.wav converted from an external recording (%+.2fs)", offset), true, nil
+	return offset, fmt.Sprintf("persisted: audio.wav converted from an external recording (%s)", session.FormatOffset(offset)), true, nil
 }
 
 // offsetSidecarErr wraps a sidecar fault in the same refuse-with-guidance
@@ -505,7 +630,7 @@ func offsetSidecarErr(cause error) error {
 // that only merge rejects one command later, naming transcript.jsonl rather
 // than the true cause.
 func mapSegments(segs []segment, offset float64) ([]timeline.Utterance, error) {
-	var utts []timeline.Utterance
+	utts := make([]timeline.Utterance, 0, len(segs))
 	for _, s := range segs {
 		text := strings.TrimSpace(s.text)
 		// Presence is decided on the rendered form, not the raw one
@@ -518,70 +643,41 @@ func mapSegments(segs []segment, offset float64) ([]timeline.Utterance, error) {
 			continue
 		}
 		speaker := s.speaker
-		if speaker == "" {
+		if strings.TrimSpace(session.SafeText(speaker)) == "" {
 			speaker = "P1"
 		}
-		t0, t1 := round2(s.start+offset), round2(s.end+offset)
+		t0, t1 := round2(s.start, offset), round2(s.end, offset)
 		if !checkSegmentTime(t0) || !checkSegmentTime(t1) {
 			return nil, fmt.Errorf("segment %q maps to [%+.2fs, %+.2fs] with offset %+.2fs, exceeding %g seconds in magnitude", text, t0, t1, offset, maxOffsetSeconds)
 		}
 		u := timeline.Utterance{
-			ID:      fmt.Sprintf("utt-%03d", len(utts)+1),
+			ID:      timeline.UtteranceID(len(utts) + 1),
 			T0:      t0,
-			T1:      t1,
+			T1:      max(t0, t1), // match merge's handling of an inverted span
 			Speaker: speaker,
 			Text:    text,
 		}
 		for _, w := range s.words {
-			word := strings.TrimSpace(w.W)
-			// Presence is decided on the rendered form, matching the segment
-			// guard above: an invisible-only word (Cf) is non-empty raw and
-			// survives TrimSpace, so it would otherwise reach transcript.jsonl
-			// and the analysis request as a timestamped word with no content.
-			if strings.TrimSpace(session.SafeText(word)) == "" {
-				continue
+			word := timeline.Word{W: strings.TrimSpace(w.W), T: round2(w.T, offset)}
+			if word.Aligned() {
+				if u.Words == nil {
+					u.Words = make([]timeline.Word, 0, len(s.words))
+				}
+				u.Words = append(u.Words, word)
 			}
-			// An implausible word time is dropped, not refused: the same policy
-			// whisperx.go's own word loop states for a word time out of bounds
-			// before the offset is even applied — it costs only word-level detail,
-			// and the segment's own bound above already guards the utterance-level
-			// stakes (report.md's timeline, the analysis request). Refusing the
-			// whole run over one word's offset-shifted sum would be a stricter
-			// policy than the parser itself applies to the same value unshifted.
-			wt := round2(w.T + offset)
-			if !checkSegmentTime(wt) {
-				continue
-			}
-			u.Words = append(u.Words, timeline.Word{W: word, T: wt})
 		}
 		utts = append(utts, u)
 	}
 	return utts, nil
 }
 
-// checkEntriesFit refuses an utterance whose timeline entry would not fit the
-// JSONL line limit. An utterance fitting transcript.jsonl's own line limit
-// does not mean merge can write it back out: merge re-frames it into a
-// timeline entry (a src/id/payload envelope added around it) that
-// session.WriteJSONL checks against the same limit, and that entry can be
-// larger than the utterance itself. Checking the entry here, before
-// transcript.jsonl is written, keeps this session out of the state where
-// transcribe succeeds but merge is permanently unable to read the transcript
-// back.
-func checkEntriesFit(utts []timeline.Utterance) error {
-	for i, u := range utts {
-		entryLen, err := session.EncodedLen(timeline.SpeechEntry(u))
-		if err != nil {
-			return fmt.Errorf("utterance %d: %w", i+1, err)
-		}
-		if entryLen > session.MaxJSONLLine {
-			return fmt.Errorf("utterance %d's timeline entry encodes to %d bytes, over the %d-byte JSONL line limit", i+1, entryLen, session.MaxJSONLLine)
-		}
+// Round the shifted time once, keeping decimal ties such as 1.005 exact.
+func round2(t, offset float64) float64 {
+	if us, ok := timeline.ShiftedMicros(t, offset); ok {
+		return math.Round(float64(us)/1e4) / 100
 	}
-	return nil
+	return math.Round((t+offset)*100) / 100
 }
-
-func round2(x float64) float64 { return math.Round(x*100) / 100 }
 
 // sameFile reports whether a and b resolve to the same on-disk file, so a
 // -audio flag pointing at the session's own audio.wav is treated as the

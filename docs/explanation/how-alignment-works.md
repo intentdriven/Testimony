@@ -1,33 +1,100 @@
 # How alignment works
 
-Testimony's central claim — *this* was said while *that* was clicked — rests on getting several independent recorders onto one clock. This page explains how that happens and why the pieces are shaped the way they are.
+In the sample session, Alice starts speaking at 22 seconds and clicks
+**Save** again at 24 seconds. The report places the click under her
+sentence. To make that match, Testimony first puts speech and actions
+on the same clock, then compares their times.
 
-## One wall clock
+## One session clock
 
-Everything runs on one machine, so one wall clock can anchor everything. When a session starts, `record` or `demo` stamps the moment into the manifest as `t0_epoch_ms` (epoch milliseconds). That number is the origin of session time: every session-relative timestamp is `(epoch_ms − t0_epoch_ms) / 1000` seconds.
+A session has a start time in `manifest.json`. The field `t0_epoch_ms`
+counts milliseconds since the Unix epoch. It gives the session a fixed
+zero point even when recordings start at different moments.
 
-The interaction stream needs no further treatment. Each captured click or input carries an epoch-millisecond timestamp taken in the browser (`Date.now()`), on the same clock as `t0_epoch_ms`; the merge step subtracts and divides, and interaction times are on the session clock exactly. Clock drift between streams is negligible over a 20–40 minute session precisely because there is only one clock.
+A browser click carries its own timestamp in milliseconds from `Date.now()`.
+The merge step turns it into seconds since the session starts.
 
-## The audio clock and its offset
-
-The voice recording is the awkward stream. A transcription engine reports times relative to *the start of the recording file* — the audio clock — and nothing forces you to press record at the same instant the session starts. The gap between the two is the **audio-to-session offset**, and every transcript time is shifted by it:
-
+```text
+session time = (event timestamp − session start timestamp) / 1000
 ```
-session_time = audio_time + offset
+
+A click 24,000 milliseconds after the start therefore appears at 24 seconds.
+Both timestamps need to describe the same clock. A clock change or an
+incorrect start time on an imported session can shift the apparent match.
+
+## Why recordings need an offset
+
+Speech recognition measures time from the beginning of an audio file.
+A terminal recorder measures time from the beginning of its cast. An
+**offset** is the difference between the start of that recording and
+the start of the session, in seconds.
+
+```text
+session time = recording time + offset
 ```
 
-Which offset applies depends on where the audio came from. A session captured with `testimony record` needs none: capture starts at `t0`, so the offset is 0 by construction and no derivation is attempted. For an external recording (`transcribe -audio`), the offset is derived automatically when it can be: `transcribe` shells out to `ffprobe` (ffmpeg's companion tool) to read the recording's embedded creation timestamp (the `creation_time` tag recorders such as QuickTime write) and subtracts the manifest's `t0_epoch_ms`; if `ffprobe` is not on PATH, or the tag is missing or unreadable, it falls back to 0 — correct whenever you start recording at the moment the session starts. The derived value is then persisted beside the audio in `audio.offset.json`, so a later re-run over the converted `audio.wav` reuses it instead of silently assuming 0. Whatever the path, the command prints the offset and its provenance, so the value is never silent.
+If a recorder starts three seconds into a session, a phrase five seconds
+into the file belongs at eight seconds. If the recorder starts three
+seconds early, the offset is −3 and the same phrase belongs at two seconds.
 
-Derivation can be wrong — a recorder may stamp the wrong moment, or omit the tag. That is why sessions begin with a spoken marker: saying "session start" aloud at t0 plants a phrase that appears in the transcript at a known session time (roughly zero). If the report looks misaligned, the marker's transcript time reveals the true offset, and an explicit `-offset` overrides derivation entirely. A belt-and-braces anchor, recoverable after the fact.
+### Audio
 
-## The join window
+Testimony treats the microphone recording from `testimony record` as
+starting at zero. For an external recording, `transcribe -audio` uses
+`ffprobe` to read the file’s `creation_time` and compares it with the
+session start. If the tool or timestamp is unavailable, the default
+offset is zero.
 
-With both streams on the session clock, the report joins them: each interface event is attached to the first utterance (in time) whose span, widened by ±2.5 seconds on each side (the `-window` flag), contains it. When two utterances' widened spans overlap, an event in the overlap goes to the earlier utterance, not both — each event appears exactly once.
+The converted `audio.wav` has a companion file, `audio.offset.json`,
+which preserves the offset for later transcriptions. An explicit `-offset`
+overrides the calculation and updates an existing companion file. With
+no companion file, a correction to a session’s own recording applies
+only to that run.
 
-A window — rather than exact matching — is deliberate. Transcription timestamps are alignment *estimates*, not measurements. And people do not narrate in lockstep with their hands: "I'll press save… there" often brackets the click rather than coinciding with it. The window absorbs both kinds of slack. Its width is a trade-off: too narrow and genuine pairs are missed; too wide and unrelated events pile onto an utterance. Around two to three seconds sits well for think-aloud narration, and the flag exists because sessions differ.
+### Terminal output
 
-## Why word-level timestamps matter
+`testimony import` uses the cast header’s timestamp, which has whole-second
+precision. A missing timestamp gives an offset of zero. The importer
+timestamps each group of terminal output at its first fragment.
+A newline, a pause of at least 250 milliseconds, a span of one second,
+or the record size limit starts a new group. A slowly printed line can
+therefore appear at several points on the timeline. An explicit
+`-offset` applies to that import.
 
-Plain speech recognition emits segment-level times, which can be off by several seconds — as coarse as the join window itself, which makes joining speech to an individual click unreliable. WhisperX adds forced alignment: it pins each recognised word to its own moment in the audio.
+### Checking the match
 
-That precision is what the pipeline is built around. When a participant says "I expected *this* button to save immediately", the word "this" carries its own timestamp, close to the click on the thing it refers to. The join itself operates on whole utterances — each utterance's span, widened by the window — so what the alignment buys is trustworthy utterance boundaries: word-accurate segment times keep the join honest at its default width, and they are the reason WhisperX is the preferred engine — whisper.cpp works, but its segment-level times lean harder on the window.
+A file’s creation time can differ from the start of the recording. A
+spoken phrase paired with a visible action gives an independent check.
+If both happen together and the terminal output appears a second late,
+subtracting one second from the cast offset brings them together. The
+[transcription guide](../how-to/transcribe-a-recording.md#fix-a-wrong-clock-offset)
+and [terminal guide](../how-to/record-a-terminal-session.md#fix-a-wrong-clock-offset)
+show how to correct each clock.
+
+## Why a click can appear under an earlier sentence
+
+People often describe an action just before or after they perform it.
+Speech recognition also estimates where sentences start and end. The
+Markdown report allows for both by extending each speech entry’s time
+range by **2.5 seconds on either side**. The `report -window` option
+controls this margin.
+
+For example, Alice’s sentence at 22 seconds ends at 28 seconds. Its
+default range is 19.5 to 30.5 seconds, including both endpoints. The
+second click on **Save** at 24 seconds falls inside. The first click,
+at 19 seconds, belongs to the preceding sentence.
+
+If ranges overlap, the report assigns the action to the first matching
+speech entry in time order. Each action appears once. Actions outside
+every range stand alone. In the browser, **Nearby actions** uses the
+selected sentence’s own range, so an action can appear beside more than
+one sentence as you move between them.
+
+## What word timings add
+
+WhisperX can supply a start time for each word as well as the boundaries
+of a speech segment. The transcript and timeline retain these extra times
+when available. The report and browser match actions to **whole speech
+segments**. A word such as “this” does not determine which click appears
+beside a sentence. The match shows proximity in time. The recording and
+the participant’s words help a reviewer decide what they mean.

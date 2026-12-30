@@ -1,5 +1,6 @@
 ---
 id: itd-8
+impact: breaking
 slug: local-analysis
 spec_id: spc-2609150759135349
 kind: standalone

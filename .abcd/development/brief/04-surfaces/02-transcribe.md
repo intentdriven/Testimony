@@ -9,7 +9,7 @@ model files on first use; the recording itself never leaves the machine.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-session` | (required) | session directory |
+| `-session` | *(inferred)* | Session directory. Omit inside a directory with a Testimony session manifest. |
 | `-audio` | (optional) | voice recording (`.m4a`, `.mov`, or `.wav`); omit to reuse an `audio.wav` already in the session |
 | `-engine` | `auto` | `auto` \| `whisperx` \| `whispercpp` — auto prefers WhisperX (word-level timestamps) over `whisper-cli` |
 | `-model` | `large-v3-turbo` | Whisper model name, or (whispercpp) a ggml model file path |

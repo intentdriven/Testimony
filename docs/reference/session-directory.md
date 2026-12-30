@@ -1,33 +1,91 @@
 # Session directory reference
 
-Every capture session lives in one directory. `record` and `demo` create it under `~/Testimony/sessions`, a fixed root whatever directory they are run from, unless `-out` names another one (see [where a new session lands](cli.md#where-a-new-session-lands)):
+The session library is the parent folder. Each session has its own folder
+inside it. The [default library](cli.md#where-a-new-session-lands) is
+`~/Testimony/sessions`. The `-out DIR` option on `open`, `sample`, `record`
+and `record clicks` selects another library.
 
-```
-~/Testimony/sessions/<timestamp>/
-  manifest.json        # session metadata, including t0_epoch_ms (written by demo and record)
-  audio.wav            # 16 kHz mono ASR input (captured by record, or converted by transcribe -audio; local only)
-  audio.offset.json    # audio→session offset for an external recording (written by transcribe; local only)
-  screen.mp4           # screen capture, H.264, 30 fps with cursor (written by record -video; local only)
-  events.rrweb.jsonl   # raw rrweb stream, archival (written by demo and record -demo)
-  terminal.cast        # raw asciicast, archival (written by import; local only)
-  interactions.jsonl   # normalised interaction events (written by demo and record -demo)
-  transcript.jsonl     # time-aligned utterances (written by transcribe)
-  timeline.jsonl       # merged, session-relative timeline (written by merge)
-  findings.jsonl       # analysis findings + appended verdicts (written by analyze/review)
-  tests.jsonl          # regression-test drafts + appended decisions (written by draft-tests/review)
-  refs.jsonl           # code references + appended decisions (written by map/review)
-  report.md            # human-readable aligned record (written by report)
+| Created by | Folder name | Contents |
+|---|---|---|
+| `record` or `record clicks` | `YYYY-MM-DD_HHMMSS` | Manifest and the selected capture files |
+| **Save session** or **Import session** | `session-` and a unique suffix | Manifest, selected evidence and a timeline when a transcript or interaction log is present |
+| `sample` or **Explore a sample session** | `sample-` and a unique suffix | Synthetic example with narration, screen recording, transcript, interactions, timeline, five findings, test drafts, references and a report |
+
+The browser lists direct subfolders with a readable manifest and a non-empty
+session ID. It ignores hidden folders and symbolic links. **Session details**
+shows the folder name. A session can contain any of the following files,
+depending on the evidence and the steps completed.
+
+```text
+manifest.json        Session details and start time
+audio.wav            Microphone audio or converted recording
+audio.offset.json    Difference between the audio and session clocks
+screen.mp4           Screen recording in MP4 format
+screen.webm          Screen recording in WebM format
+events.rrweb.jsonl   Raw page replay events
+terminal.cast        Original terminal recording
+interactions.jsonl   Interface events and imported terminal output
+transcript.jsonl     Timed speech
+timeline.jsonl       Speech and events on the same clock
+findings.jsonl       Analysis provenance, findings and verdicts
+tests.jsonl          Regression test drafts and decisions
+refs.jsonl           Code references and decisions
+report.md            Markdown report
 ```
 
-All `.jsonl` files are JSON Lines: one JSON value per line, blank lines ignored. `timeline.jsonl`, `transcript.jsonl`, `interactions.jsonl`, `findings.jsonl`, `tests.jsonl`, and `refs.jsonl` each carry a 16 MiB total-size limit: a write that would push one over the cap is refused, and a load of one already over it is refused, so a session that reaches it needs a fresh session directory to continue in. `events.rrweb.jsonl` is archival and carries no such limit, and `terminal.cast` is not a JSON Lines file at all — it carries its own read bound, described below.
+## Recordings and permissions
+
+`audio.wav` contains mono audio at 16 kHz. A browser recording stores
+microphone sound separately from the selected tab or window. The browser
+chooses WebM or MP4. Command-line `record -video` writes MP4. Browser
+playback prefers MP4 when both files have recognised headers. Playback
+also depends on the browser’s codec support. Video starts at session time
+zero. Narration uses the [audio offset](#audiooffsetjson).
+
+Testimony requests owner-only permissions (`0700`) for new library and
+session folders. The system’s file creation mask can restrict these
+permissions further. Existing folders keep their permissions. Files
+copied out of the session may be readable by other people. Access through
+the running [local interface](../explanation/privacy.md#the-privacy-boundary)
+is separate from folder permissions.
+
+## File formats and limits
+
+Each `.jsonl` file contains one JSON value per line. Readers ignore blank
+lines. The examples below show individual records. A JSON Lines file
+contains those records directly, without an enclosing array.
+
+| File or input | Limit |
+|---|---|
+| `manifest.json` | 1 MiB |
+| `audio.offset.json` | 64 KiB |
+| `interactions.jsonl`, `transcript.jsonl`, `timeline.jsonl`, `findings.jsonl`, `tests.jsonl`, `refs.jsonl` | 4 MiB per line and 16 MiB per file, including appended reviews |
+| `events.rrweb.jsonl` | 4 MiB per record, no 16 MiB total limit |
+| `terminal.cast` | 16 MiB per line and 64 MiB per file |
+| Application and participant ID in the browser | 160 UTF-16 code units per field |
+| Tasks in the browser | 3,000 UTF-16 code units in total |
+| Session details sent by the browser | 16 KiB of JSON |
+| Browser audio import | 256 MiB for the source file and two hours of decoded audio |
+| Browser recording | Two hours of audio and up to 512 MiB of video |
+| Browser video import | 512 MiB, with separate microphone audio |
+| JSON answer for findings, test drafts or code references | 16 MiB per answer |
+
+The limits apply independently. A merged timeline can exceed its limit
+even when both source files fit. A write that exceeds the limit fails.
+A complete [session export](#session-exports) includes raw captures and
+recordings when present.
 
 ## `manifest.json`
 
-A single JSON object describing the session. `t0_epoch_ms` anchors every session-relative time: `relative_seconds = (epoch_ms − t0_epoch_ms) / 1000`.
+A single JSON object describes the session. The start time anchors all
+events to the same clock. For example, a click 19,200 milliseconds after
+the start appears at 19.2 seconds on the timeline.
+
+`relative_seconds = (epoch_ms − t0_epoch_ms) / 1000`
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `session` | string | yes | session name (the directory's base name) |
+| `session` | string | yes | original directory name, retained as the session ID in working copies |
 | `app` | string | no | application under test |
 | `commit` | string | no | build or commit identifier of the app |
 | `participant` | string | no | participant pseudonym, e.g. `"P1"` |
@@ -35,7 +93,9 @@ A single JSON object describing the session. `t0_epoch_ms` anchors every session
 | `tasks` | array of strings | no | tasks given to the participant |
 | `notes` | string | no | free-form notes |
 
-`manifest.json` carries a 1 MiB size limit of its own, separate from the `.jsonl` limit above: a write that would push it over the cap is refused, and a load of one already over it is refused.
+Browser recordings use the start of capture. Browser imports with an
+interaction log use the supplied start time. Other browser imports use
+the time of import. A blank participant ID in the browser becomes `P1`.
 
 ```json
 {
@@ -49,24 +109,42 @@ A single JSON object describing the session. `t0_epoch_ms` anchors every session
 
 ## `interactions.jsonl`
 
-One normalised interaction event per line, as posted by the instrumented app. Times are epoch milliseconds.
+Each line contains one event. The demo, an instrumented application or
+a terminal import supplies the events. Times are milliseconds since the
+Unix epoch.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `t` | integer | yes | event time, epoch milliseconds; must be positive and within 1e9 seconds of `t0_epoch_ms` (`merge` and the demo write endpoint both refuse otherwise) |
+| `t` | integer | yes | event time in Unix milliseconds, positive and within 1 billion seconds of `t0_epoch_ms` |
 | `kind` | string | yes | event kind, e.g. `"click"`, `"input"` |
 | `selector` | string | no | element anchor, ideally `[data-testid=...]` |
 | `text` | string | no | short element label (demo capture truncates to 40 characters) |
-| `value` | string | no | new value for input events (demo capture truncates to 80 characters; checkboxes send `"true"`/`"false"`) |
+| `value` | string | no | new value for input events. The demo keeps up to 80 characters and sends `"true"` or `"false"` for checkboxes |
 | `route` | string | no | route or hash at the time of the event |
 
 ```json
 {"t":1784300419200,"kind":"click","selector":"[data-testid=save-btn]","text":"Save","route":"#general"}
 ```
 
-`kind` is an open set, with one exception: **`terminal_output` is reserved for `testimony import`**. Records carrying it are written only by `import`, and `import` identifies its own earlier records by that value alone — so a re-import replaces every `terminal_output` record in the file and leaves every other line byte-for-byte as it was. An instrumented app that posts `kind: "terminal_output"` to the demo capture endpoint therefore has its record replaced by a later import; use any other kind.
+Applications can choose their own event kinds. The CLI reserves
+`terminal_output` for `testimony import`. Each import replaces every event
+with that kind, including any posted by an application. It preserves the
+other records byte for byte.
 
-A `terminal_output` record carries `t`, `kind`, and `text` and nothing else. One record is one line the terminal displayed, so its `text` ends in a newline when the line was complete, may hold several carriage-return-separated frames of a progress line, and keeps any ANSI escape sequences the terminal received verbatim. A single output event too large for the JSONL line limit is split across consecutive records, each carrying the time of the event whose data it opens with, so concatenating their `text` reproduces the output exactly. `report` renders the records through the same event rendering as any other interaction, with control bytes — the ANSI escape byte included — stripped at that boundary.
+A `terminal_output` record carries `t`, `kind`, and `text` and nothing else. Its `text` ends in a newline for a complete line, may hold several carriage-return-separated frames of a progress line and retains ANSI escape sequences verbatim. A single output event too large for the JSONL line limit is split across consecutive records, each carrying the time of the event whose data it opens with, so concatenating their `text` reproduces the output exactly.
+
+Reports, issue drafts, model requests, and the browser omit complete
+terminal controls within each `terminal_output` text field.
+
+- Colour and cursor controls (CSI) begin with `ESC [` or `U+009B`.
+- Window titles and hyperlink metadata (OSC) begin with `ESC ]` or
+  `U+009D` and end on the same line with `BEL`, `ESC \`, or `U+009C`.
+
+Visible link labels and literal text such as `[34m` remain. Incomplete or
+split sequences can leave text in the display. The browser also filters
+invisible formatting and displays terminal line breaks as newlines.
+These rules leave `terminal.cast`, `interactions.jsonl`, and `timeline.jsonl`
+unchanged.
 
 ```json
 {"t":1784300398520,"kind":"terminal_output","text":"ls --color\r\n"}
@@ -74,16 +152,25 @@ A `terminal_output` record carries `t`, `kind`, and `text` and nothing else. One
 
 ## `transcript.jsonl`
 
-One utterance per line. Times are session-relative seconds (audio time plus the transcription offset), rounded to two decimal places.
+Each line contains one utterance. Testimony rounds generated times to two
+decimal places after adding the audio offset. Imported transcripts already
+use session-relative seconds. The participant ID in the manifest and the
+speaker label on an utterance are independent.
+
+The **Required** column applies to imports. `transcribe` generates IDs
+in order, trims surrounding whitespace, and drops segments with no
+visible text. `merge` preserves imported text, including whitespace
+and blank values. It leaves a missing ID or text field empty. Supply
+a unique `utt-*` ID for each utterance you want to cite in findings.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `id` | string | yes | sequential utterance ID: `utt-001`, `utt-002`, …; unique within the file and outside the `ev-NNN` namespace `merge` synthesises for events (`merge` refuses a reused or colliding id, since findings cite evidence by id) |
-| `t0` | number | yes | utterance start, session-relative seconds; must not exceed 1e9 seconds in magnitude (`merge` refuses otherwise) |
-| `t1` | number | yes | utterance end, session-relative seconds; defaults to `t0` when absent or earlier than `t0`, and otherwise must not exceed 1e9 seconds in magnitude (`merge` refuses) |
-| `speaker` | string | no | speaker label; `"P1"` when the engine supplies no diarisation |
-| `text` | string | yes | utterance text, whitespace-trimmed (segments that are empty, whitespace-only, or invisible-only Unicode are dropped) |
-| `words` | array | no | word-level alignment (WhisperX only); each element is `{"w": <word>, "t": <start seconds>}` — a word is omitted if the aligner could not time it, if its time is implausible (non-finite, or beyond ±1e9 seconds) either as engine-reported (before the session offset is added) or after adding the offset, or if its text is empty, whitespace-only, or invisible-only Unicode |
+| `id` | string | no | utterance ID such as `utt-001`. Non-empty IDs must be unique after text cleaning and must not collide with generated event IDs |
+| `t0` | number | yes | utterance start in session-relative seconds, within ±1 billion seconds |
+| `t1` | number | no | utterance end in session-relative seconds, within ±1 billion seconds. `merge` uses `t0` for a missing or earlier end |
+| `speaker` | string | no | speaker label. `transcribe` uses `P1` when the engine supplies none |
+| `text` | string | no | utterance text |
+| `words` | array | no | word timings from WhisperX. Each entry contains `w` (word) and `t` (start in seconds). Words with no visible text or timestamp are omitted, as are non-finite times and times outside ±1 billion seconds before or after applying the offset |
 
 ```json
 {"id":"utt-003","t0":16,"t1":21,"speaker":"P1","text":"Typing feels fine. Now I expect this save button to confirm somehow.","words":[{"w":"Typing","t":16},{"w":"feels","t":16.42}]}
@@ -91,39 +178,65 @@ One utterance per line. Times are session-relative seconds (audio time plus the 
 
 ## `audio.offset.json`
 
-Written by `transcribe` only when the audio came from an external recording (a `-audio FILE` that is not the session's own `audio.wav`), which is not captured at `t0`. It records the audio→session offset so a later bare `transcribe` (for example, a re-run with a different model that reuses `audio.wav`) recovers the same offset instead of assuming `0`. A session recorded with `testimony record` captures `audio.wav` at `t0` and has no sidecar; its offset is `0`, and an explicit `-offset` on such a session applies to that run alone rather than creating a sidecar. On a session that already has one, an explicit `-offset` rewrites it, so the correction carries into later bare runs. If the sidecar is present but unreadable or malformed, `transcribe` refuses rather than guess, and asks for an explicit `-audio` or `-offset`. The sidecar must be a regular file: `transcribe` refuses to read — or rewrite — one that is a symlink.
+The offset is the number of seconds added to an audio timestamp to place
+it on the session clock. A recording that starts five seconds after the
+session has an offset of `5`. One that starts five seconds early has `-5`.
+
+`transcribe -audio FILE` writes this file for an external recording. The
+browser writes it for an explicit audio offset on import. A later
+`transcribe` using `audio.wav` reads the stored value. Without the file,
+the default is zero. An explicit `-offset` updates an existing offset file.
+With the session’s own audio and no offset file, it applies to that run only.
+
+An unreadable or malformed offset prevents automatic reuse. The CLI
+accepts an explicit `-audio` or `-offset` to correct the value. It refuses
+to read or overwrite a symbolic link. The browser disables audio playback
+when it cannot read the offset.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `offset_seconds` | number | yes | seconds added to every audio-clock time to place it on the session clock; must not exceed 1e9 seconds in magnitude (`transcribe` refuses otherwise) |
+| `offset_seconds` | number | yes | seconds added to the audio clock, within ±1 billion seconds |
 | `provenance` | string | no | how the offset was obtained, for the operator |
 
 ## `events.rrweb.jsonl`
 
-One raw [rrweb](https://github.com/rrweb-io/rrweb) event per line, exactly as emitted by the recorder (DOM snapshots, incremental mutations, pointer movement). Archival only: nothing downstream reads it; it exists so full session replay stays possible later. The demo page loads the rrweb recorder from a public CDN, so on a machine without network access (or with the CDN blocked) the file is created but stays empty — the session still captures `interactions.jsonl`, which carries the evidence the pipeline consumes.
+Each line stores one raw [rrweb](https://github.com/rrweb-io/rrweb) event.
+These can include page snapshots, changes to page content and pointer
+movements. The demo loads the recorder from a public content delivery
+network. If the script is unavailable, the archive stays empty and
+`interactions.jsonl` still records actions. The timeline uses the actions.
+The browser plays video for screen replay. The complete ZIP includes
+the raw archive.
 
 ## `terminal.cast`
 
-One [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) recording, exactly as the operator's asciinema wrote it — asciicast v2 or v3, as its header's `version` field declares. Archival only: nothing downstream reads it, and it exists so the byte-exact record of the terminal survives alongside the derived records, as `events.rrweb.jsonl` does for a web session.
+This is the original [asciicast](https://docs.asciinema.org/manual/asciicast/v2/)
+recording, in version 2 or 3 as declared by its header.
+`testimony import -cast FILE` copies the recording byte for byte.
+Omitting `-cast` reuses the saved file, for example when correcting the
+time offset.
 
-`import` writes it by copying the file named with `-cast`, and reads it back when `-cast` is omitted, which is what makes re-importing with a corrected `-offset` a one-line command. A cast is read within two bounds: 16 MiB for a single line, and 64 MiB for the whole file; a file past either is refused rather than read in part.
-
-The file is local only, and it holds more than the derived records do: every event the recorder captured, including any keystrokes a recorder run with input capture recorded, which `import` drops rather than normalising. Treat it with the same care as `audio.wav`.
+The timeline uses terminal output. The raw recording also retains any
+recorded input, including keystrokes. **The complete ZIP includes this
+file**, even when those events are absent from the timeline.
 
 ## `timeline.jsonl`
 
-The merged record — one entry per line, speech and interface events on the shared session-relative clock, stably sorted by `t`. This is the single artefact the report (and any later analysis) consumes.
+Each line contains one speech or event entry on the session clock.
+`merge` sorts entries by `t`, preserving input order within each source
+for equal times. Speech comes first when the two sources share a timestamp.
+The report and analysis request use this timeline.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `t` | number | yes | entry time, session-relative seconds; must not exceed 1e9 seconds in magnitude (`report` and `analyze` refuse otherwise; `merge` never writes past this bound) |
-| `src` | string | yes | `"speech"` or `"event"` (a closed set: `report` and `analyze` refuse any other value); entry ids must be unique for `analyze`, which resolves cited evidence by id |
-| `id` | string | yes | `utt-NNN` (from the transcript) or `ev-NNN` (assigned at merge, in input order) |
+| `t` | number | yes | entry time in session-relative seconds, within ±1 billion seconds |
+| `src` | string | yes | `"speech"` or `"event"` |
+| `id` | string | yes | the transcript ID for speech (empty if omitted on import) or an event ID assigned in input order (`ev-001`, `ev-002`, …) |
 | `payload` | object | yes | source-dependent, see below |
 
-Speech payload (`src: "speech"`; `t` is the utterance's `t0`): `t1` (also bounded to ±1e9 seconds in magnitude), `speaker`, `text`, and `words` when present in the transcript.
+For speech, `t` is the utterance start. The payload contains `t1` (the end, within ±1 billion seconds), `speaker`, `text` and any aligned `words`.
 
-Event payload (`src: "event"`): `kind`, plus `selector`, `text`, `value`, and `route` — each only when non-empty in the interaction.
+For an event, the payload contains `kind` and any non-empty `selector`, `text`, `value` and `route` fields.
 
 ```json
 {"t":16,"src":"speech","id":"utt-003","payload":{"speaker":"P1","t1":21,"text":"Typing feels fine. Now I expect this save button to confirm somehow.","words":[{"w":"Typing","t":16},{"w":"feels","t":16.42}]}}
@@ -132,20 +245,35 @@ Event payload (`src: "event"`): `kind`, plus `selector`, `text`, `value`, and `r
 
 ## `findings.jsonl`
 
-The analysis layer's output, written by `testimony analyze -ingest` and appended to by `testimony review`. Three record kinds share the file, one per line: a **provenance** line (`kind: "provenance"`), a **finding** line (no `kind` field), and a **verdict** line (`kind: "verdict"`). Verdicts are appended, never written in place, so a finding's original state and the full verdict history are retained. Blank lines are ignored.
+`testimony analyze -ingest` and **Import findings** check the answer against
+the timeline. The file contains one provenance record, a record for each
+finding and any verdicts. `testimony review`, `testimony review findings`
+and the browser append verdicts. They preserve the original findings and
+earlier verdicts.
 
-Ingest validates every finding against the merged timeline and is the sole validation boundary — it never trusts the model. Unknown fields are rejected (the shape is closed), and `status` is forced to `"unverified"` on ingest regardless of the answer JSON.
+Use the same version of Testimony to import and review findings.
+The v0.4.0 reader counts the provenance line as an extra unverified finding.
+
+The three answer types use the same input rules. An answer contains a
+non-empty array on its own or an object with a `findings`, `tests` or
+`refs` array as appropriate. An optional `rubric` names a recognised
+version. Repeated array or rubric keys are invalid. Other top-level
+metadata is ignored. Individual records reject unknown and repeated
+fields. The stored status comes from Testimony.
 
 **Provenance record**
 
-The operator's declaration of what answered the analysis request, written by `analyze -ingest` as the **first** line of the file, in the same write as the findings it accompanies. It is a declaration, not a measurement: `analyze` never calls a model and cannot observe where the emitted request ran, so it records what the operator states. Exactly one record per file.
+The first line identifies the rubric, the date and the declared source
+of the answer. The CLI records the supplied backend and model. The
+browser records `unrecorded` with no model. Neither interface contacts
+the answering model or verifies where it runs.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `kind` | string | yes | literal `"provenance"` (the discriminator) |
 | `rubric` | string | yes | the rubric version ingest enforced — always the version `analyze` itself pins, never the version the answer claimed |
-| `backend` | string | yes | one of `local`, `cloud`, `unrecorded`; `unrecorded` is what `analyze -ingest` writes when no `-backend` is given |
-| `model` | string | no | the model the operator names with `-model`; free text, at most 200 characters, absent when none was given |
+| `backend` | string | yes | `local`, `cloud` or `unrecorded`. The last is the default when `-backend` is absent |
+| `model` | string | no | name supplied with `-model`, up to 200 characters |
 | `at` | string | yes | ingest date, ISO `YYYY-MM-DD` |
 
 ```json
@@ -153,22 +281,31 @@ The operator's declaration of what answered the analysis request, written by `an
 {"kind":"provenance","rubric":"testimony-analysis/v1","backend":"unrecorded","at":"2026-09-15"}
 ```
 
-First position is the writer's convention, not a reader's requirement: a hand-edited file that puts the record elsewhere is still read. A record whose `backend` falls outside the closed set is **ignored**, exactly as an out-of-enum verdict is, so a claim no reader can interpret never reaches the report; the file then reads as if it carried none. Two interpretable records is a hard error naming both lines — an ambiguous attribution would have `report` state a producer that may not be the one, so it is refused rather than resolved silently.
+The two examples are alternatives. Readers accept the provenance record
+anywhere in the file and ignore an unknown backend. Two records with
+recognised backends are ambiguous and cause an error. With no usable
+record, the report shows `Provenance: not recorded`.
 
-A `findings.jsonl` written before this record existed carries none. It loads unchanged everywhere, and `report.md` states `Provenance: not recorded`. A re-ingest replaces the record together with the findings it describes; the verdict guard is unchanged and outranks it, so a file holding verdicts refuses a re-ingest whatever the provenance flags say.
+A CLI import replaces the provenance and findings together. A verdict
+prevents replacement. Browser import requires a session without an
+existing findings file.
 
 **Finding record**
 
+For quote comparisons, Testimony replaces tabs with spaces and removes
+control characters, Unicode formatting characters, and line and paragraph
+separators from both texts. Case and ordinary spaces still matter.
+
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `id` | string | yes | `F-NNN`, zero-padded (`^F-\d{3}$`); unique within the file |
-| `t` | number | yes | finding time, session-relative seconds; within `[sessionStart, sessionEnd]` (`sessionStart` is `0` unless the timeline holds a negative-time entry from a recording predating `t0`; `sessionEnd` is the latest moment on the timeline — the maximum over all entries, taking an utterance's end (`t1`) and an event's time) |
+| `id` | string | yes | unique ID with an `F-` prefix and three digits, e.g. `F-001` |
+| `t` | number | yes | time in session-relative seconds, from zero or the earliest negative entry to the latest utterance end or event time |
 | `type` | string | yes | one of `bug`, `friction`, `inconsistency`, `preference`, `idea` |
-| `severity` | integer | yes | usability-severity scale `1..4`: cosmetic, minor, major, blocker |
-| `mode` | string | no | `A` (testing your own application) or `B` (reference capture of a third-party app — see "Coming next" in [`README.md`](../../README.md#status-and-roadmap)), default `A`; only Mode A is produced today |
-| `quote` | string | yes | a verbatim substring of the `text` of one *cited* evidence utterance — no normalisation, never joined across utterances |
-| `evidence` | array of strings | yes | non-empty, at most 64 ids; every id exists in `timeline.jsonl`; at least one `utt-*` (a spoken anchor) |
-| `ui` | object | no | `{selector?, route?}`; when present, each must match a real timeline event's `selector`/`route` |
+| `severity` | integer | yes | severity from `1` (cosmetic) through `2` (minor), `3` (major) and `4` (blocker) |
+| `mode` | string | no | `A` (your application, the default) or `B` (a third-party application used as a reference). Test drafting and code mapping exclude `B` findings. |
+| `quote` | string | yes | a non-blank passage from a single cited `utt-*` utterance after text cleaning. A quote cannot span utterances |
+| `evidence` | array of strings | yes | one to 64 timeline IDs, with at least one cited utterance (`utt-*`) |
+| `ui` | object | no | optional `selector` and `route` values, each matching an event on the timeline |
 | `status` | string | yes | always `"unverified"` on ingest |
 
 ```json
@@ -180,9 +317,9 @@ A `findings.jsonl` written before this record existed carries none. It loads unc
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `kind` | string | yes | literal `"verdict"` (the discriminator) |
-| `finding` | string | yes | an existing finding id in the file |
+| `finding` | string | yes | an existing finding ID in the file |
 | `verdict` | string | yes | one of `confirmed`, `rejected`, `duplicate` |
-| `of` | string | when `duplicate` | an existing finding id, different from `finding` |
+| `of` | string | when `duplicate` | an existing finding ID, different from `finding` |
 | `at` | string | yes | verdict date, ISO `YYYY-MM-DD` |
 
 ```json
@@ -190,28 +327,30 @@ A `findings.jsonl` written before this record existed carries none. It loads unc
 {"kind":"verdict","finding":"F-005","verdict":"duplicate","of":"F-001","at":"2026-07-17"}
 ```
 
-A finding's effective status starts `unverified`; verdict records apply in file order and the last one for that finding wins.
+A finding starts as `unverified`. The last verdict in file order determines its current status.
 
 ## `tests.jsonl`
 
-The regression-test drafting layer's output, written by `testimony draft-tests -ingest` and appended to by `testimony review -kind tests`. Two record kinds share the file, one per line: a **draft** line (no `kind` field) and a **decision** line (`kind: "decision"`). Decisions are appended, never written in place, so a draft's original state and the full decision history are retained. Blank lines are ignored.
-
-Ingest validates every draft against `findings.jsonl` and is the sole validation boundary — it never trusts the model. Each draft object is closed: an unknown field in one is rejected rather than dropped, as is an unknown field in a decision's `edit` object. The top-level answer container is not closed — a key beside `rubric` and `tests` is tolerated, mirroring `analyze` — so strictness lands on the records themselves. `status` is forced to `"proposed"` on ingest regardless of the answer JSON, so a draft can never be born accepted. A draft may only ever reference a finding whose effective status is `confirmed`.
+`testimony draft tests -ingest` checks drafts against `findings.jsonl`.
+At import, each draft must refer to a confirmed finding for the
+application under test. Each draft starts as `proposed` and has no
+`kind` field. `testimony review tests` appends a `decision` record for
+each review, preserving the original draft and its history.
 
 **Draft record**
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `id` | string | yes | `T-NNN`, zero-padded (`^T-\d{3}$`); unique within the file |
-| `finding` | string | yes | an existing finding id in `findings.jsonl` whose effective status is `confirmed` and whose `mode` is not `B` |
+| `id` | string | yes | unique ID with a `T-` prefix and three digits, e.g. `T-001` |
+| `finding` | string | yes | the ID of a confirmed finding in `findings.jsonl` with a mode other than `B` |
 | `session` | string | yes | equal to the manifest's `session`, so the link survives the line being copied out of the session directory |
-| `title` | string | yes | one line naming the defect; non-empty, at most 200 characters |
-| `steps` | array of strings | yes | the reproduction in time order; non-empty, at most 32 entries, every entry non-empty |
-| `expected` | string | yes | the behaviour the participant expected; non-empty |
-| `observed` | string | yes | what the system did; non-empty |
-| `rationale_quote` | string | yes | **equal** to the source finding's `quote`, byte for byte — the drafting step carries evidence forward and never introduces any |
+| `title` | string | yes | non-empty title naming the defect, up to 200 characters |
+| `steps` | array of strings | yes | one to 32 non-empty steps in reproduction order |
+| `expected` | string | yes | non-empty description of the expected behaviour |
+| `observed` | string | yes | non-empty description of the observed behaviour |
+| `rationale_quote` | string | yes | the entire source finding’s `quote` after the same [text cleaning](#findingsjsonl) on both sides |
 | `severity` | integer | yes | **equal** to the source finding's `severity`, so triage order survives the hand-off unaltered |
-| `status` | string | yes | always `"proposed"` on ingest, whatever the answer claims (the answer may omit it; the written record always carries it) |
+| `status` | string | yes | `"proposed"` on import, even if the answer omits the field or supplies another value |
 
 ```json
 {"id":"T-001","finding":"F-001","session":"sample-session","title":"Saving gives no confirmation","steps":["Open #general in the settings prototype.","Change the display name to Alice.","Click the Save button ([data-testid=save-btn])."],"expected":"The save is confirmed on screen — a toast, or the button briefly disabled.","observed":"Nothing visibly changes, so there is no way to tell the save landed.","rationale_quote":"I clicked save and nothing happened","severity":3,"status":"proposed"}
@@ -222,37 +361,47 @@ Ingest validates every draft against `findings.jsonl` and is the sole validation
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `kind` | string | yes | literal `"decision"` (the discriminator) |
-| `test` | string | yes | an existing draft id in the file |
+| `test` | string | yes | an existing draft ID in the file |
 | `decision` | string | yes | one of `accepted`, `edited`, `rejected` |
 | `at` | string | yes | decision date, ISO `YYYY-MM-DD` |
-| `edit` | object | when `edited` | the replacement fields: a subset of `{title, steps, expected, observed}` with at least one member, each held to the draft's own rule for that field |
+| `edit` | object | when `edited` | one or more of `title`, `steps`, `expected` and `observed`. Each replacement follows the original field’s rules |
 
 ```json
 {"kind":"decision","test":"T-001","decision":"accepted","at":"2026-09-12"}
 {"kind":"decision","test":"T-003","decision":"edited","at":"2026-09-12","edit":{"title":"Saving a display name gives no confirmation","steps":["Open #general.","Click Save."]}}
 ```
 
-The `edit` object is a **closed** four-field subset: an `edit` naming `id`, `finding`, `session`, `severity`, or `rationale_quote` is a hard error, not a silently dropped key. A human edit therefore cannot re-point a draft at a different finding or session; the only way to change the link is to reject the draft and ingest a new one.
+The `edit` object accepts only `title`, `steps`, `expected` and `observed`. An edit cannot change the link to the finding or session. Any decision, including a rejection, prevents ingest from replacing `tests.jsonl`. A [corrected link](../how-to/draft-regression-tests.md#4-review-the-drafts) requires a separate working copy with the same session ID.
 
-A draft's effective status starts `proposed`; decision records apply in file order and the last one for that draft wins. An `edited` draft's rendered fields are the last `edited` decision's `edit` applied over the draft, computed when the plan is rendered — the draft line itself is never rewritten. `testimony draft-tests -render` renders the drafts whose effective status is `accepted` or `edited`.
+The last decision for a draft determines its status.
+`testimony draft tests -render` includes accepted and edited drafts.
+For an edited draft, the renderer applies the last edit to the
+original fields. Edits do not
+accumulate across decisions.
 
 ## `refs.jsonl`
 
-The codebase-mapping layer's output, written by `testimony map -ingest` and appended to by `testimony review -kind refs`. Two record kinds share the file, one per line: a **reference** line (no `kind` field) and a **decision** line (`kind: "decision"`). Decisions are appended, never written in place, so a reference's original state and the full decision history are retained. Blank lines are ignored.
+`testimony map code -ingest` validates up to 1,000 references per answer
+against the findings and the application’s repository. Each reference
+starts as `proposed` and has no `kind` field. The CLI removes control and
+invisible characters and trims surrounding whitespace from the path
+before checking it. The record contains the checked, repository-relative
+path. The mapping request also contains the absolute repository path.
 
-Ingest validates every reference against `findings.jsonl` and the application's repository, and is the sole validation boundary. Each reference object is closed: an unknown field is rejected rather than dropped, which is how a model-asserted `confidence` is kept out of the record. The top-level answer container is not closed (a key beside `rubric` and `refs` is tolerated, mirroring `analyze`), so strictness lands on the records themselves. `status` is forced to `"proposed"` on ingest regardless of the answer JSON. A reference may only ever name a finding whose effective status is `confirmed` and whose `ui` carries a selector or route. The repository path the references were checked against is not recorded: a session directory is an exchange unit, and the reference is repo-relative so it survives the repository moving.
+`testimony review refs` appends a `decision` record for each review,
+preserving the original references and their history.
 
 **Reference record**
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `id` | string | yes | `R-NNN`, zero-padded (`^R-\d{3}$`); unique within the file |
-| `finding` | string | yes | an existing finding id in `findings.jsonl` whose effective status is `confirmed`, whose `mode` is not `B`, and whose `ui` carries a non-empty `selector` or `route` |
+| `id` | string | yes | unique ID with an `R-` prefix and three digits, e.g. `R-001` |
+| `finding` | string | yes | the ID of a confirmed finding in `findings.jsonl` with a mode other than `B` and a non-empty `selector` or `route` in `ui` |
 | `session` | string | yes | equal to the manifest's `session`, so the link survives the line being copied out of the session directory |
-| `path` | string | yes | repo-relative: forward slashes, no leading `/` or drive letter, no empty, `.`, or `..` segment, at most 512 bytes; names an existing regular file under the repository given at ingest (a directory, a symlink, or a path through a symlinked directory out of the repository is refused) |
-| `line` | integer | no | 1-based; when present, at most the file's line count (`\n`-terminated lines plus an unterminated last line, counted up to 16 MiB); absent when the reference names the file alone |
-| `role` | string | yes | why the path is relevant, one of `owner` (the file that renders the element), `handler` (the code that handles its interaction), `route` (the router entry for the route), `test` (a test that exercises it); validated as a member of the set, never for truth |
-| `status` | string | yes | always `"proposed"` on ingest, whatever the answer claims (the answer may omit it; the written record always carries it) |
+| `path` | string | yes | repository-relative path of up to 512 bytes with forward slashes. No leading slash, drive letter, empty segment, `.` or `..`. The target must be a regular file inside the repository. A symbolic link as the final component or a directory link leading outside the repository is invalid |
+| `line` | integer | no | line number starting at 1, up to the file’s line count. The count includes an unterminated last line and reads at most 16 MiB. The field is absent for a whole-file reference |
+| `role` | string | yes | `owner` (renders the element), `handler` (handles the interaction), `route` (defines the route) or `test` (exercises it). Review determines whether the role is correct |
+| `status` | string | yes | `"proposed"` on import, even if the answer omits the field or supplies another value |
 
 ```json
 {"id":"R-001","finding":"F-001","session":"sample-session","path":"src/settings/ProfileForm.tsx","line":46,"role":"owner","status":"proposed"}
@@ -263,7 +412,7 @@ Ingest validates every reference against `findings.jsonl` and the application's 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `kind` | string | yes | literal `"decision"` (the discriminator) |
-| `ref` | string | yes | an existing reference id in the file |
+| `ref` | string | yes | an existing reference ID in the file |
 | `decision` | string | yes | one of `accepted`, `rejected` |
 | `at` | string | yes | decision date, ISO `YYYY-MM-DD` |
 
@@ -271,12 +420,65 @@ Ingest validates every reference against `findings.jsonl` and the application's 
 {"kind":"decision","ref":"R-001","decision":"accepted","at":"2026-09-16"}
 ```
 
-There is no `edited` decision and no edit payload: a wrong path is rejected and a corrected one is ingested, never patched, so a reference's `finding`, `session`, and `path` are unreachable by any later write. A reference's effective status starts `proposed`; decision records apply in file order and the last one for that reference wins. `testimony map -render` lists every reference for a finding with its current status; review does not gate the render.
+References have no `edited` decision or edit payload. Review cannot change a reference's `finding`, `session` or `path`. Any decision, including a rejection, prevents ingest from replacing `refs.jsonl`. A [corrected path](../how-to/map-findings-to-code.md#4-review-the-references) requires a separate working copy with the same session ID.
+
+A reference starts as `proposed`. The last decision for that reference in file order wins. `testimony map code -render` lists every reference for a finding with its current status, including those awaiting review.
+
+## Session exports
+
+The browser offers a Markdown report and a complete ZIP. File names use
+`testimony`, the application name where possible, a UTC date when the
+start time is known, a short folder identifier and either `-report.md`
+or `-session.zip`. The preview lists the files in the ZIP before download.
+
+A saved recording supports both formats before transcription. Without
+`timeline.jsonl`, the browser report gives the session details and links
+to the available files. It marks the timeline as unavailable and omits
+duration, counts and findings. An unreadable or invalid timeline causes
+an error.
+
+The ZIP contains a freshly rendered `report.md` and the recognised session
+files listed above, including both video formats when present. It includes
+raw captures and the full review history. It excludes unrelated and
+temporary files. A symbolic link or non-regular file in place of an
+archive input prevents a complete export. The separate report may still
+be available. If the session changes between preview and download, the
+ZIP requires a fresh preview.
+
+Export leaves the session folder and any saved report unchanged.
+**The ZIP is unencrypted.** Browser filters do not limit its contents.
 
 ## `report.md`
 
-Human-readable Markdown rendered from the timeline and findings:
+`testimony report` writes a Markdown report from the saved timeline.
+Browser downloads use the same format, with a shorter
+[recording-only report](#session-exports) when the timeline is absent.
+Links to `transcript.jsonl`, `audio.wav`, `screen.mp4` and `screen.webm`
+are relative to the report and appear when the corresponding files exist.
 
-- a header with session name, app, participant, duration (`MM:SS`, the latest moment on the timeline — the maximum over all entries, taking an utterance's end `t1` and an event's time), and utterance/event counts, plus the task list;
-- a **Timeline** section: each utterance as `**[MM:SS] <speaker>:** “<text>”` (curly quotes), with the events joined to it — the first utterance (in time) whose span, widened by the report's join window, contains the event — as indented bullets ``[MM:SS] <kind> `<selector>` "<text>" value="…" (<route>)`` (straight quotes, selector in its own code span); events matched by no utterance appear as standalone bullets in time order; every `MM:SS` in `report.md` (including the header's duration) carries a leading `-` for a negative time — one preceding `t0` (a recording predating it, see `t`'s note above) — except a time that rounds to zero, which renders `00:00` unsigned;
-- a **Findings** section opening with the provenance line — the backend, model, rubric version and ingest date the [provenance record](#findingsjsonl) declares, or `Provenance: not recorded` when the file carries none — then rendering `findings.jsonl` grouped by effective status (Confirmed, Unverified, Duplicate, Rejected), each group headed with a count and each finding line carrying its id, type, severity, clock, quote, anchor, and any verdict and date. When there is no `findings.jsonl` the section is a short notice pointing at `analyze` and `review`; when the file exists but cannot be read, the section instead reports that `findings.jsonl` could not be read, without the underlying error (`report` still exits `0`).
+### Session details
+
+The header gives the session ID, application, participant, duration,
+utterance and event counts, and any tasks. Duration is the latest speech
+end or event time. Times appear as `MM:SS` with a leading minus sign for
+times before the session start, except when they round to `00:00`.
+
+### Timeline
+
+Each utterance shows its start time, speaker and text. An event appears
+under the first utterance whose time span includes it after extending
+both ends by the join window. The default window is 2.5 seconds.
+Unmatched events appear separately in time order. Event details can
+include a selector, label, field value and route.
+
+### Findings
+
+The section opens with the [declared provenance](#findingsjsonl). Findings
+are grouped by status in the order **Confirmed**, **Unverified**,
+**Duplicate**, **Rejected**. Each group has a count. Each entry includes
+its ID, type, severity, time, quotation, interface details or evidence
+IDs, and any verdict and date.
+
+If `findings.jsonl` is absent, the report points to `analyze` and `review`.
+If it is unreadable, the report gives a short notice without the underlying
+error. In both cases `testimony report` can still succeed.

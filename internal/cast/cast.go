@@ -21,9 +21,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
-	"github.com/REPPL/Testimony/internal/transcribe"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/transcribe"
 )
 
 // OutputKind is the interaction kind every record this package writes carries.
@@ -32,7 +32,7 @@ import (
 // kind (docs/reference/session-directory.md) for exactly that reason — an
 // instrumented app posting it to the demo capture endpoint would have its
 // record replaced by a later import.
-const OutputKind = "terminal_output"
+const OutputKind = timeline.TerminalOutputKind
 
 // Options configures one import run.
 type Options struct {
@@ -46,18 +46,8 @@ type Options struct {
 // Run performs the import and returns the number of records written to
 // interactions.jsonl.
 //
-// The order of operations is transcribe.Run's, for transcribe.Run's stated
-// reason — every refusal fires before anything on disk changes, so a refused
-// import leaves the session byte-for-byte as it found it:
-//
-//  1. load manifest.json and resolve t0 through session.Manifest.T0;
-//  2. resolve the cast input (-cast, or the session's own terminal.cast);
-//  3. scan the cast, resolving the offset from its header and building records
-//     as events arrive;
-//  4. validate the record set against what merge will later demand of it;
-//  5. stage the archival cast copy into a temp file beside terminal.cast;
-//  6. rewrite interactions.jsonl atomically;
-//  7. rename the staged copy over terminal.cast.
+// An external cast is staged as it is read. Validate both files before
+// publishing the new records followed by the archive under the session lock.
 func Run(opts Options) (int, error) {
 	// Default the log sink as transcribe.Run does, so a caller that leaves Log
 	// nil gets progress on stderr instead of a panic at the first status line.
@@ -77,6 +67,11 @@ func Run(opts Options) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	lock, err := session.LockPipeline(opts.SessionDir)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Close()
 	// Unlike transcribe, import needs t0 even on the explicit -offset path: the
 	// artefact it writes is epoch-millisecond-timed and -offset is defined
 	// relative to the session clock. Refusing here is not a gap — merge already
@@ -98,12 +93,43 @@ func Run(opts Options) (int, error) {
 		return 0, err
 	}
 	defer f.Close()
+	// Don't scan and stage a recording that cannot replace its destination.
+	// The final atomic write or publication checks the path again.
+	if _, err := session.CheckOutput(filepath.Join(opts.SessionDir, session.InteractionsFile)); err != nil {
+		return 0, err
+	}
+
+	// Tee exactly the bytes scanned. A recorder may still be appending to
+	// the source file when we reach EOF, so a second read could disagree.
+	dest := opts.SessionDir
+	var input io.Reader = f
+	var archive *os.File
+	if external {
+		if _, err := session.CheckOutput(filepath.Join(dest, session.TerminalCastFile)); err != nil {
+			return 0, err
+		}
+		dest, err = os.MkdirTemp(opts.SessionDir, ".import-*")
+		if err != nil {
+			return 0, err
+		}
+		// Preserve any backup left by an unsuccessful rollback.
+		defer os.Remove(dest)
+		defer os.Remove(filepath.Join(dest, session.InteractionsFile))
+		path := filepath.Join(dest, session.TerminalCastFile)
+		archive, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return 0, fmt.Errorf("archive terminal cast: %w", err)
+		}
+		defer os.Remove(path)
+		input = io.TeeReader(f, archive)
+	}
 
 	co := coalescer{t0: t0}
 	var drops dropTally
+	var outputs int
 	var offsetMS int64
 	var provenance string
-	_, err = scanCast(f, name, func(h castHeader) error {
+	_, err = scanCast(input, name, func(h castHeader) error {
 		// The offset is resolved between the header and the first event, because
 		// the header's timestamp is what anchors it and every record's t needs it.
 		off, prov, rerr := resolveOffset(name, opts, man, h)
@@ -123,18 +149,30 @@ func Run(opts Options) (int, error) {
 			drops.add(ev.Code)
 			return nil
 		}
-		return co.add(ev)
+		outputs++
+		if err := co.add(ev); err != nil {
+			return err
+		}
+		return co.checkSize()
 	})
+	if archive != nil {
+		if closeErr := archive.Close(); err == nil && closeErr != nil {
+			return 0, fmt.Errorf("archive terminal cast: %w", closeErr)
+		}
+	}
 	if err != nil {
 		return 0, err
 	}
 	if err := co.flush(); err != nil {
 		return 0, err
 	}
+	if err := co.checkSize(); err != nil {
+		return 0, err
+	}
 
 	// The provenance line is printed on every run, so "offset 0 because the
 	// header said nothing" is never a silent assumption.
-	fmt.Fprintf(opts.Log, "offset: %+.2fs (%s)\n", float64(offsetMS)/1000, provenance)
+	fmt.Fprintf(opts.Log, "offset: %s (%s)\n", session.FormatOffset(float64(offsetMS)/1000), provenance)
 	drops.report(opts.Log, co.dropped)
 
 	if len(co.records) == 0 {
@@ -149,41 +187,28 @@ func Run(opts Options) (int, error) {
 			return 0, fmt.Errorf("%s holds no importable output (%d record(s) rendered empty); refusing to rewrite %s",
 				name, co.dropped, session.InteractionsFile)
 		}
+		// An empty output event has no runes to start a record.
+		if outputs > 0 {
+			return 0, fmt.Errorf("%s holds no importable output (%d empty output event(s)); refusing to rewrite %s",
+				name, outputs, session.InteractionsFile)
+		}
 		return 0, fmt.Errorf("%s holds no output events; refusing to rewrite %s", name, session.InteractionsFile)
 	}
-	if err := checkRecords(co.records, t0); err != nil {
-		return 0, err
-	}
 
-	// The copy is staged before the records are written and committed after, so
-	// a failure anywhere before the final rename leaves the session exactly as
-	// it was. The only residual window is a same-directory rename failing after
-	// the records landed — records with no archival copy, the less misleading of
-	// the two possible residual states: the records are the evidence, the cast
-	// is the archive.
-	tmpPath := ""
-	if external {
-		// Copied from the descriptor the scan already read, rewound, rather than
-		// by re-opening the path: between the two opens the operator's file can be
-		// replaced, and the archive would then hold bytes the records did not come
-		// from — silently contradicting the one byte-for-byte claim this design
-		// makes.
-		if tmpPath, err = stageCast(opts.SessionDir, name, f); err != nil {
-			return 0, err
-		}
-		defer os.Remove(tmpPath)
-	}
-	replaced, err := rewriteInteractions(opts.SessionDir, name, t0, co.records)
+	replaced, err := co.rewriteInteractions(opts.SessionDir, dest, name)
 	if err != nil {
 		return 0, err
 	}
+	if external {
+		if err := session.Publish(opts.SessionDir, dest, session.InteractionsFile, session.TerminalCastFile); err != nil {
+			return 0, fmt.Errorf("publish import: %w", err)
+		}
+	}
+	if drops.input > 0 {
+		fmt.Fprintln(opts.Log, "The original input remains in terminal.cast and the complete ZIP.")
+	}
 	if replaced > 0 {
 		fmt.Fprintf(opts.Log, "replaced %d %s record(s) from an earlier import\n", replaced, OutputKind)
-	}
-	if tmpPath != "" {
-		if err := commitCast(tmpPath); err != nil {
-			return 0, err
-		}
 	}
 	return len(co.records), nil
 }
@@ -257,6 +282,10 @@ func resolveOffset(name string, opts Options, man session.Manifest, hdr castHead
 		return 0, "", fmt.Errorf("anchoring the terminal cast: %w", err)
 	}
 	if opts.OffsetSet {
+		// Keep half-millisecond ties exact on the same clock as the cast.
+		if us, ok := timeline.ShiftedMicros(opts.Offset, 0); ok {
+			return microsToMillis(us), "from -offset flag", nil
+		}
 		return int64(math.Round(opts.Offset * 1000)), "from -offset flag", nil
 	}
 	if hdr.Timestamp == nil {
@@ -287,25 +316,7 @@ func resolveOffset(name string, opts Options, man session.Manifest, hdr castHead
 	return ts*1000 - t0, "derived: cast header timestamp − manifest t0 (whole seconds, ±1s)", nil
 }
 
-// checkRecords validates the assembled record set against what merge will later
-// demand of it: every record through timeline.CheckInteraction, the same guard
-// demo's capture endpoint applies, so import cannot persist a record merge
-// would refuse. The wrapped timeline entry's own size is checked as each record
-// is closed (see coalescer.close), next to the budget that decision rests on.
-func checkRecords(records []timeline.Interaction, t0 int64) error {
-	for i, rec := range records {
-		line, err := encodeRecord(rec)
-		if err != nil {
-			return fmt.Errorf("record %d: %w", i+1, err)
-		}
-		if err := timeline.CheckInteraction(line, t0); err != nil {
-			return fmt.Errorf("record %d %v", i+1, err)
-		}
-	}
-	return nil
-}
-
-// maxDropCodes bounds how many distinct event codes the drop tally names. A
+// maxDropCodes bounds how many distinct non-input codes the drop tally names. A
 // code is a single character in both formats, but a crafted cast can carry a
 // different one on every line, which would otherwise grow the tally — and the
 // line it prints — in step with the file.
@@ -318,6 +329,7 @@ const maxDropCodes = 16
 // cast can carry, so a sentinel key would report a real empty-coded event as
 // overflow, and overflow as a real event.
 type dropTally struct {
+	input    int
 	byCode   map[string]int
 	overflow int // events whose code arrived past the bound
 }
@@ -328,13 +340,17 @@ type dropTally struct {
 // privacy disclosure rather than a scoping note — it is how an operator learns
 // their recorder captured keystrokes — and a cast carrying sixteen junk codes
 // before its first `i` would otherwise swallow that disclosure into the
-// anonymous overflow and never print it. Exempting it cannot unbound the tally:
-// it is a single fixed key, so the map holds at most maxDropCodes+1 entries.
+// anonymous overflow and never print it. Early input must also leave all
+// maxDropCodes slots available for the other codes.
 func (d *dropTally) add(code string) {
+	if code == codeInput {
+		d.input++
+		return
+	}
 	if d.byCode == nil {
 		d.byCode = make(map[string]int, maxDropCodes)
 	}
-	if _, seen := d.byCode[code]; !seen && code != codeInput && len(d.byCode) >= maxDropCodes {
+	if _, seen := d.byCode[code]; !seen && len(d.byCode) >= maxDropCodes {
 		d.overflow++
 		return
 	}
@@ -345,8 +361,8 @@ func (d *dropTally) add(code string) {
 // own line because their drop is a privacy guarantee rather than a scoping
 // decision, and the count tells an operator their recorder captured keystrokes.
 func (d *dropTally) report(log io.Writer, blank int) {
-	if n := d.byCode[codeInput]; n > 0 {
-		fmt.Fprintf(log, "dropped %d input (i) event(s): keystrokes are never imported\n", n)
+	if d.input > 0 {
+		fmt.Fprintf(log, "dropped %d input (i) event(s) from the timeline.\n", d.input)
 	}
 	// Ordered by code, so the line is deterministic whatever order the map
 	// iterates in — and ordered by the thing the operator reads it by, rather
@@ -355,9 +371,6 @@ func (d *dropTally) report(log io.Writer, blank int) {
 	codes := make([]string, 0, len(d.byCode))
 	total := d.overflow
 	for code, n := range d.byCode {
-		if code == codeInput {
-			continue
-		}
 		total += n
 		codes = append(codes, code)
 	}

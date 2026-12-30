@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // ingestTwo lays a session whose refs.jsonl holds two proposed references for
@@ -93,7 +95,7 @@ func TestSingleDecisionErrors(t *testing.T) {
 	if err := Review(ReviewOptions{Dir: dir + "/missing", Ref: "R-001", Decision: "accepted", Out: &bytes.Buffer{}}); err == nil || !strings.Contains(err.Error(), "session directory") {
 		t.Fatalf("missing dir: %v", err)
 	}
-	if err := Review(ReviewOptions{Dir: writeSession(t), Ref: "R-001", Decision: "accepted", Out: &bytes.Buffer{}}); err == nil || !strings.Contains(err.Error(), "map -ingest") {
+	if err := Review(ReviewOptions{Dir: writeSession(t), Ref: "R-001", Decision: "accepted", Out: &bytes.Buffer{}}); err == nil || !strings.Contains(err.Error(), "testimony map code -ingest") {
 		t.Fatalf("no refs.jsonl: %v", err)
 	}
 }
@@ -199,6 +201,52 @@ func TestInteractiveSkipQuitAndEndOfInput(t *testing.T) {
 	}
 }
 
+func TestSnippetUsesIngestLineCount(t *testing.T) {
+	dir := t.TempDir()
+	root, err := newRepoRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body string
+		line int
+		want string
+	}{
+		{"x\n\n", 2, ">    2  "},
+		{"\n\n", 2, ">    2  "},
+		{"x\ny", 2, ">    2  y"},
+		{strings.Repeat("x", 65537) + "\r\ny", 2, ">    2  y"},
+		{"", 1, "past the end of the file, 0 lines"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "source.txt"), []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := snippet(root, Ref{Path: "source.txt", Line: tc.line})
+		if !strings.Contains(strings.Join(got, "\n"), tc.want) {
+			t.Errorf("snippet for %q line %d: got %q, want %q", tc.body, tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestSnippetChecksWholeFileSizeBeforeShortPreview(t *testing.T) {
+	dir := t.TempDir()
+	root, err := newRepoRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "source.txt")
+	if err := os.WriteFile(path, []byte("one\ntwo\nthree\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, session.MaxJSONLBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	got := snippet(root, Ref{Path: "source.txt", Line: 1})
+	if len(got) != 1 || !strings.Contains(got[0], "file too large") {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // The snippet re-checks the path through the ingest containment rule, so a
 // hand-edited refs.jsonl cannot make the walk open a file outside the
 // repository, whether by a lexical escape or through a symlinked directory that
@@ -236,5 +284,23 @@ func TestSnippetHonoursContainment(t *testing.T) {
 	eff := effective(t, dir)
 	if eff["R-001"].Value != "rejected" || eff["R-002"].Value != "rejected" {
 		t.Fatalf("decisions = %+v", eff)
+	}
+}
+
+func TestGuidedReferenceReviews(t *testing.T) {
+	dir := ingestTwo(t)
+	var out bytes.Buffer
+	err := Review(ReviewOptions{Dir: dir, Repo: repoPath, In: strings.NewReader("1\nb\nreject\nyes\na\n"), Out: &out, IsTTY: true, Guided: true, Today: "2026-09-16"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisions := effective(t, dir)
+	if decisions["R-001"].Value != "rejected" || decisions["R-002"].Value != "proposed" {
+		t.Fatalf("decisions: %+v", decisions)
+	}
+	for _, want := range []string{"1  Accept", ">   46  ", "Save R-001 as accepted?", "Save R-001 as rejected?", "recorded: R-001 rejected", "Save R-002 as accepted?"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
 	}
 }

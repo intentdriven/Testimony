@@ -11,28 +11,20 @@ ldflags check (builds with a synthetic `-X` tag and asserts `version` reports
 it, so a moved `internal/cli.Version` symbol or module path fails here before
 release.yml's real stamp goes silently unapplied). Two further CI jobs guard
 the supply chain: `gitleaks` scans the full history for committed secrets, and
-`zizmor` audits the workflows themselves. A version tag (`vX.Y.Z`) triggers
-`.github/workflows/release.yml`, which re-runs the format/build/vet/race/smoke
-gates, the installer checks, `gitleaks`, and `zizmor` against the pushed
-commit, then publishes the per-platform tarballs, a `SHA256SUMS` manifest, and
-their SLSA build-provenance attestations. release.yml also runs several gates
-CI has no equivalent of: it asserts `install.sh`'s `VERSION=` pin names the
-tag being released, so a stale pin fails the release rather than shipping the
-`curl | sh` install path a version behind; it asserts the built binary, and
-then the binary in the published tarball, each report that same tag; it
-re-verifies the published attestation against a freshly downloaded tarball;
-it runs `install.sh` itself end to end against the just-published release —
-CI's installer checks only cover the syntax check and the four early-return
-flag paths, never the real fetch/verify/extract path (the `SHA256SUMS`
-lookup, the hash compare, the `gh attestation` branch, and the staged probe)
-— into a throwaway directory, asserting the installed binary reports the
-released tag; and a tripwire asserts the job pushed nothing to the default
-branch. The supply-chain jobs are repeated
-here rather than trusted from an earlier CI run because a tag can point at a
-commit that was never pushed through a branch (the installer-syntax step's own
-comment names the same gap) — release.yml checks out `github.sha` for every
-gate job, so all of them, including these two, run against the exact commit
-whose tarballs will ship.
+`zizmor` audits the workflows themselves. The offline installer test exercises the staged binary and
+its failure paths with a synthetic release.
+
+A version tag (`vX.Y.Z`) or a call from `auto-release.yml` runs
+`.github/workflows/release.yml` against the resolved release commit.
+The verification job checks the installer's version pin and syntax, runs
+its offline tests, and runs the Go format, build, vet, test and race gates.
+The publish job packages four archives with the licence, checksums them
+and installs the native archive in a temporary directory to verify the
+version stamp. Public releases carry provenance for the archives and
+checksum manifest. After publication the workflow verifies the downloads
+against the local manifest and exercises the public installer for public
+releases. It checks that the release job pushes nothing to the default
+branch.
 
 ```bash
 gofmt -l .                              # format: any output fails
@@ -63,6 +55,30 @@ join, so it stays `10 · 10` even when every event is detached from the speech
 it accompanies — the indented bullet is what catches that: an unattached event
 renders as a standalone, unindented bullet, so only a genuinely joined event
 can produce one at the expected indent.
+
+## Local interface checks
+
+Run the browser checks explicitly with an installed Firefox on the path
+or in the standard macOS application directory.
+
+```bash
+go test -count=1 -v ./internal/webui/testdata/browser
+```
+
+The tests use a disposable profile, a simulated microphone and a local
+recogniser fixture. They exercise the embedded interface at desktop and
+phone widths. The checks include narrated and silent playback, nearby
+actions, consent for screen recording, keyboard review, both export
+choices, missing-model guidance and time alignment. They compare an
+actual recovery download after a simulated save failure with a successful
+save. Both the downloads and the session library use temporary directories.
+The normal Go suite checks the CLI process and HTTP handlers independently.
+
+For a live check, run `go run ./cmd/testimony ui -out "$library" -model "$model"`
+with a temporary library and an installed ggml model. Import synthetic
+speech, choose **Transcribe**, seek to the final utterance and export
+the report. Check the download against `testimony report` in the same
+session directory. Stop the server with Ctrl+C.
 
 ## Live end-to-end procedure (macOS)
 

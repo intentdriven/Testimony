@@ -1720,3 +1720,11 @@ Architecture-shaping decisions graduate to an ADR under
   line-count checks and never writes into it. The issue draft renders from any
   mapped finding, listing every reference with its current status, so review
   does not gate the render. Spec: spc-2609152218094570.
+- 2026-12-27 — Lock the session directory through capture and evidence updates because individual files can be replaced. Publish the recording last so a failed update can restore the smaller files without copying the original recording.
+- 2026-12-27 — Stage record replacements under the human-decision lock and recheck file identity after waiting for it. Use the session lock for first creation, when there is no record file to lock.
+- 2026-12-27 — Keep checked answer bytes for the locked commit so all three ingest commands serialise each record once. Review retains only the requested records under lock and still validates the entire stream.
+- 2026-12-27 — Embed only the six synthetic sample inputs. Each run creates an independent session and uses the production merge and report paths so generated files stay current and prior reviews survive.
+- 2026-12-27 — Measure and write the same typed timeline payloads in the existing key order. Keep the flexible payload map for reading exchanged timelines with additional fields.
+- 2026-12-27 — Reuse the original JSON decoder only on short timeline records without custom unmarshal methods. The v2 implementation performs better with direct unmarshalling, and the generic reader keeps whole-line validation before callbacks.
+- 2026-12-27 — Keep the release compiler settings. The Go 1.22 macOS launch failure reproduces with local cgo builds, while the release configuration with cgo disabled runs the sample and passes the installer checks.
+- 2026-12-28 — Serve the local session library from `testimony ui` on loopback, with embedded browser assets and optional installed whisper.cpp. Share the CLI's evidence files, merge, review and report paths (ADR 0002).

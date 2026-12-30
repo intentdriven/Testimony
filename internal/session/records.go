@@ -2,12 +2,119 @@ package session
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 )
+
+// CheckPending keeps an interactive answer from overriding a decision made
+// while the prompt was open. Compare raw IDs, as the effective statuses do.
+// Explicit corrections pass no pending ID.
+func CheckPending(file, pending, decided string) error {
+	if pending != "" && pending == decided {
+		return fmt.Errorf("%s already has a decision in %s; check it before correcting by ID", SafeText(pending), filepath.Base(file))
+	}
+	return nil
+}
+
+// LoadReviewRecords checks a file of drafts or references against the session
+// whose findings they name. IDs restart in each study. Standalone review may
+// have no manifest, and older records may omit their session ID.
+func LoadReviewRecords[P, D any](dir, file string, man Manifest, parse func(io.Reader, string) ([]P, []D, error), identify func(*P) (string, string)) ([]P, []D, error) {
+	path := filepath.Join(dir, file)
+	f, err := OpenFileNoFollowRead(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	proposals, decisions, err := parse(f, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if man.Session == "" && len(proposals) > 0 {
+		man, err = LoadManifest(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, err
+		}
+	}
+	want := SafeText(man.Session)
+	for i := range proposals {
+		id, study := identify(&proposals[i])
+		if study != "" && want != "" && SafeText(study) != want {
+			return nil, nil, fmt.Errorf("%s: %q belongs to session %q, not %q in %s", file, SafeText(id), SafeText(study), want, ManifestFile)
+		}
+	}
+	return proposals, decisions, nil
+}
+
+// DecodeReviewRecord reads proposals and their decisions in one pass. The
+// caller supplies a reusable row embedding both kinds. Clear the entire row
+// first so slices or pointers retained from an earlier line are never reused.
+//
+// A hand-edited row may have a field that means something only on the
+// other kind. On a type mismatch, decode just the identifying fields and
+// let the caller select the narrower destination. A nil destination leaves
+// the caller to handle a missing field or a separate provenance record.
+func DecodeReviewRecord[R, H any](line []byte, row *R, selectFields func(H) any) error {
+	var zero R
+	*row = zero
+	err := json.Unmarshal(line, row)
+	if _, mismatch := err.(*json.UnmarshalTypeError); !mismatch {
+		return err
+	}
+	*row = zero
+	var header H
+	if err := json.Unmarshal(line, &header); err != nil {
+		return err
+	}
+	if dst := selectFields(header); dst != nil {
+		return json.Unmarshal(line, dst)
+	}
+	return nil
+}
+
+// EncodeRecords prepares the exact bytes for CommitRecords. A caller can
+// supply a pre-encoded, size-checked header (the findings provenance).
+// Labels and file-limit diagnostics belong to the caller. Continue checking
+// every row on error, but never return a partial answer.
+func EncodeRecords[T any](file string, rows []T, label func(int) string, overLimit func(int64, int) error, header ...[]byte) ([][]byte, []error) {
+	records := make([][]byte, 0, len(header)+len(rows))
+	var total int64
+	for _, line := range header {
+		total += int64(len(line) + 1)
+		records = append(records, line)
+	}
+	var errs []error
+	counted := 0
+	for i, row := range rows {
+		line, err := json.Marshal(row)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: cannot encode as JSON: %w", label(i), err))
+			continue
+		}
+		n := int64(len(line) + 1)
+		if n > MaxJSONLLine {
+			errs = append(errs, fmt.Errorf("%s: encodes to %d bytes, exceeding the %d-byte %s line limit", label(i), n, MaxJSONLLine, file))
+			continue
+		}
+		total += n
+		counted++
+		if total <= MaxJSONLBytes {
+			records = append(records, line)
+		}
+	}
+	if total > MaxJSONLBytes {
+		errs = append(errs, overLimit(total, counted))
+	}
+	if len(errs) != 0 {
+		return nil, errs
+	}
+	return records, nil
+}
 
 // Append is one record appended to a session JSONL file.
 //
@@ -22,15 +129,34 @@ import (
 // cannot drift apart; the vocabulary of each record family stays with its own
 // package.
 type Append struct {
-	Path   string                        // the file to append to
-	Record []byte                        // the encoded record, without its newline
-	Label  string                        // names the record in the line-limit error, e.g. "verdict for F-001"
-	Kind   string                        // names the record kind in the file-limit error, e.g. "verdict"
-	Verify func(current io.Reader) error // optional re-check of the file's contents, run under the lock
+	Path   string                                  // the file to append to
+	Record []byte                                  // the encoded record, without its newline
+	Label  string                                  // names the record in the line-limit error, e.g. "verdict for F-001"
+	Kind   string                                  // names the record kind in the file-limit error, e.g. "verdict"
+	Verify func(current io.Reader) error           // optional re-check of the file's contents, run under the lock
+	Build  func(current io.Reader) ([]byte, error) // instead of Record, build from the locked file before measuring
 }
 
-// AppendRecord appends a.Record as its own physical line without touching any
-// existing line.
+func (a Append) checkLine() error {
+	// Hold the record to MaxJSONLLine, the shared read-side invariant every JSONL
+	// writer respects. A record carries caller-supplied text verbatim, and in an
+	// exchanged or hand-edited file that text can be just under the scanner cap —
+	// small enough that the existing lines load, large enough that this record's
+	// own framing tips its line over it. Appending it would durably brick the
+	// human-decision history these files exist to protect: every later load would
+	// fail with "token too long".
+	//
+	// Check supplied records before opening a file so a missing file
+	// cannot mask a size error. Check built records as soon as they exist.
+	if len(a.Record)+1 > MaxJSONLLine {
+		return fmt.Errorf("%s encodes to %d bytes, over the %d-byte %s line limit",
+			a.Label, len(a.Record)+1, MaxJSONLLine, filepath.Base(a.Path))
+	}
+	return nil
+}
+
+// AppendRecord appends one line without modifying existing records.
+// A caller supplies Record or builds it from the current file under lock.
 //
 // It opens a.Path under the no-follow guard (O_APPEND|O_RDWR, so a planted
 // symlink or non-regular file is refused rather than followed or blocked on) and
@@ -41,11 +167,8 @@ type Append struct {
 // file back below B's committed record, deleting it. The lock closes that
 // window, so the length A rolls back to is the true end before A's own bytes.
 //
-// It pre-flights the record against MaxJSONLLine before the open (an unwritable
-// record is a fact about the record alone) and, under the lock, the file against
-// MaxJSONLBytes — the two read-side invariants every reader enforces, so
-// a record is never persisted that would durably brick the file it lands in —
-// runs a.Verify over the file's current contents (see Verify's own comment),
+// It checks supplied records before opening the file and built records
+// before measuring the new file size. It runs a.Verify under the lock,
 // frames the record with a leading newline when the file does not already end in
 // one, writes it, truncates back to the pre-write length on a short write, and
 // returns the Close error so a record is never reported written when its bytes
@@ -55,52 +178,38 @@ type Append struct {
 // message reads in its own vocabulary; the file is named by a.Path's base.
 func AppendRecord(a Append) error {
 	name := filepath.Base(a.Path)
-	// Hold the record to MaxJSONLLine, the shared read-side invariant every JSONL
-	// writer respects. A record carries caller-supplied text verbatim, and in an
-	// exchanged or hand-edited file that text can be just under the scanner cap —
-	// small enough that the existing lines load, large enough that this record's
-	// own framing tips its line over it. Appending it would durably brick the
-	// human-decision history these files exist to protect: every later load would
-	// fail with "token too long".
-	//
-	// Checked before the open, not after it: an unwritable record is a fact about
-	// the record alone, so the refusal must name it whether or not the file exists
-	// yet. Ordering it after the open reported a missing file — and its joined
-	// filesystem path — in place of the over-limit refusal the caller can act on.
-	if len(a.Record)+1 > MaxJSONLLine {
-		return fmt.Errorf("%s encodes to %d bytes, over the %d-byte %s line limit",
-			a.Label, len(a.Record)+1, MaxJSONLLine, name)
+	if a.Build == nil {
+		if err := a.checkLine(); err != nil {
+			return err
+		}
 	}
 	// O_RDWR rather than O_WRONLY because the record cannot be framed correctly
 	// without first reading the byte already at the end of the file.
-	f, err := OpenFileNoFollow(a.Path, os.O_APPEND|os.O_RDWR, 0o644)
+	f, err := lockRecords(a.Path, os.O_APPEND|os.O_RDWR)
 	if err != nil {
 		return err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return err
-	}
-	// Hold the file to MaxJSONLBytes, the total-size invariant the readers
-	// enforce. A file written by an ingest step can legally sit right at the cap;
-	// without this check the next appended record would land it past the cap, and
-	// every later load would refuse it — including the record just appended, and
-	// any recorded before it. Measured under the lock, after the file is open, so
-	// a concurrent append cannot land between this check and the write below. The
-	// budget is len(Record)+2, not +1: writeRecord prepends a second leading
-	// newline when the file is non-empty and its last byte is not already one (an
-	// exchanged or hand-edited file can end unterminated), so budgeting only +1
-	// let a file at exactly the cap minus (len+1) pass and still land one byte
-	// over.
+	// Measure the exact framing under the append lock. An unterminated
+	// final line needs a separator that counts against both size limits.
 	info, err := f.Stat()
 	if err != nil {
 		f.Close()
 		return err
 	}
-	if info.Size()+int64(len(a.Record))+2 > MaxJSONLBytes {
+	if a.Build != nil {
+		a.Record, err = a.Build(io.NewSectionReader(f, 0, info.Size()))
+		if err == nil {
+			err = a.checkLine()
+		}
+		if err != nil {
+			f.Close()
+			return err
+		}
+	}
+	addSeparator, err := checkFraming(f, info.Size(), a)
+	if err != nil {
 		f.Close()
-		return fmt.Errorf("%s is %d bytes; appending this %s would push it past the %d-byte JSONL file limit; refusing to write a session no command could read back",
-			name, info.Size(), a.Kind, MaxJSONLBytes)
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	// Verify re-reads the file the caller is about to append to, under the same
 	// lock, so the record is still the one the operator decided on: a caller that
@@ -116,6 +225,9 @@ func AppendRecord(a Append) error {
 		}
 	}
 	rec := make([]byte, 0, len(a.Record)+2)
+	if addSeparator {
+		rec = append(rec, '\n')
+	}
 	rec = append(rec, a.Record...)
 	rec = append(rec, '\n')
 	if err := writeRecord(f, rec); err != nil {
@@ -125,51 +237,60 @@ func AppendRecord(a Append) error {
 	return f.Close()
 }
 
+// checkFraming budgets the exact bytes to append and reports whether
+// the record needs a leading newline. Only an unterminated file of at
+// least one full line needs a tail scan.
+func checkFraming(f io.ReaderAt, end int64, a Append) (bool, error) {
+	if end == 0 {
+		return false, nil
+	}
+	var last [1]byte
+	if _, err := f.ReadAt(last[:], end-1); err != nil {
+		return false, err
+	}
+	size := len(a.Record) + 1
+	separator := last[0] != '\n'
+	if separator {
+		size++
+	}
+	if end > MaxJSONLBytes-int64(size) {
+		return false, fmt.Errorf("file is %d bytes; appending this %s would push it past the %d-byte JSONL file limit; refusing to write a session no command could read back",
+			end, a.Kind, MaxJSONLBytes)
+	}
+	if separator && end >= MaxJSONLLine {
+		// Most unterminated files end in a short record. Walk backward
+		// only as far as its delimiter, excluding the last byte just read.
+		var block [4096]byte
+		limit := end - MaxJSONLLine
+		for pos := end - 1; pos > limit; {
+			n := min(int64(len(block)), pos-limit)
+			pos -= n
+			if _, err := f.ReadAt(block[:n], pos); err != nil {
+				return false, err
+			}
+			if bytes.IndexByte(block[:n], '\n') >= 0 {
+				return true, nil
+			}
+		}
+		return false, fmt.Errorf("adding a newline would exceed the %d-byte JSONL line limit", MaxJSONLLine)
+	}
+	return separator, nil
+}
+
 // appendFile is the subset of *os.File that writeRecord needs; a fake satisfies
 // it in tests to exercise the partial-write rollback.
 type appendFile interface {
 	io.Writer
-	io.ReaderAt
 	Seek(offset int64, whence int) (int64, error)
 	Truncate(size int64) error
 }
 
-// writeRecord frames rec so it lands as its own physical line and writes it,
-// rolling the file back if the write only partly lands.
-//
-// A session JSONL file need not end in a newline: it may have been hand edited,
-// produced by another tool, or left short by a crash part-way through an earlier
-// write. Appending blindly would fuse the record onto that unterminated final
-// line, producing one physical line holding two JSON objects — which makes not
-// just those two records but the entire file unparseable to every reader. So
-// probe the last byte and open a fresh line when it is not already one.
-// (O_APPEND still puts the write at the end, whatever the seek offset; the seek
-// is only to learn the size.)
-//
-// The write itself needs a rollback: os.File.Write gives no atomicity guarantee,
-// so a full disk fills the remaining space, returns a short count, and leaves a
+// writeRecord appends one framed record. A full disk can leave a
 // truncated, newline-less fragment behind. That fragment would fuse with the next
 // successful write into one malformed physical line and make the whole file
 // unparseable. So on any write error the file is truncated back to the length it
-// had immediately before the write. The size is re-measured at that point rather
-// than reusing the offset the newline probe learned: the descriptor is O_APPEND,
-// so the write lands at the true end of file, which a concurrent appender may
-// have moved on since the probe. Truncating to the stale offset would delete that
-// other writer's record instead of only our own partial bytes.
+// had immediately before the write.
 func writeRecord(f appendFile, rec []byte) error {
-	end, err := f.Seek(0, io.SeekEnd)
-	if err != nil {
-		return err
-	}
-	if end > 0 {
-		var last [1]byte
-		if _, err := f.ReadAt(last[:], end-1); err != nil {
-			return err
-		}
-		if last[0] != '\n' {
-			rec = append([]byte{'\n'}, rec...)
-		}
-	}
 	before, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
@@ -182,95 +303,163 @@ func writeRecord(f appendFile, rec []byte) error {
 	return nil
 }
 
-// Commit is a whole-file replacement of a session JSONL file.
-type Commit struct {
-	Path    string                        // the file to replace
-	Records [][]byte                      // each encoded record, without its newline
-	Guard   func(current io.Reader) error // refuse the replacement by returning an error
+// HoldsRecordKind checks the locked file for human decisions, including
+// those with an unrecognized verdict. Scan one bounded line at a time,
+// even past the normal total limit: operators must be able to replace an
+// oversized machine answer while preserving any decisions at the end.
+func HoldsRecordKind(current io.Reader, path, kind string) (bool, error) {
+	// A decision check often sees just a few records, or an empty reader.
+	sc := newLineScanner(current, MaxJSONLLine, 0, 4096)
+	for sc.Scan() {
+		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+			continue
+		}
+		var probe struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &probe); err != nil {
+			return false, fmt.Errorf("%s: %w", path, err)
+		}
+		if probe.Kind == kind {
+			return true, nil
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	return false, nil
 }
 
-// CommitRecords replaces Path's contents with Records under the same no-follow
-// guard and exclusive lock AppendRecord takes.
-//
-// Guard runs over the file's current contents before anything is truncated, and
-// returning an error from it refuses the whole replacement: that is where a
-// caller protects an appended human record from a re-ingest. Probing in one open
-// and rewriting in another left a TOCTOU window — a concurrent appender commits
-// a record (under AppendRecord's own lock) between the probe and the truncate,
-// and the rewrite destroys it, precisely the record the guard exists to protect.
-// Holding one exclusive lock across probe, truncate, and write forecloses the
-// interleaving: an appender blocks until the commit completes, so its record is
-// either visible to the guard (and the commit refused) or appended after the new
-// contents.
-//
-// The whole set is encoded into one buffer before the file is truncated, so the
-// truncate and the write are a single Write of pre-built bytes rather than a
-// streamed series that a mid-way I/O error (ENOSPC) could leave half-flushed.
-// That matters because the truncate has already destroyed the prior bytes:
-// without the rollback a short write leaves a truncated, newline-less JSON
-// fragment, which not only breaks every reader but blocks the tool's own
-// recovery — the next ingest's guard parses every line and errors on the fragment
-// before it can conclude the file is free to rewrite. On any write error the file
-// is therefore truncated back to empty: an empty JSONL file is parseable (zero
-// records) and re-ingestable, so the failure state does not foreclose its own
-// repair. The Close error is returned for the same reason AppendRecord returns
-// it. Callers pre-flight Records against MaxJSONLLine and MaxJSONLBytes before
-// calling, because only they can name a record by its own id or its position in
-// an answer.
-func CommitRecords(c Commit) error {
-	f, err := OpenFileNoFollow(c.Path, os.O_CREATE|os.O_RDWR, 0o644)
+// RecordSource pins the file used to validate a proposed answer. Keep its
+// identity during a slow upload or stdin read, without locking out writers.
+type RecordSource struct {
+	*os.File
+	before os.FileInfo
+}
+
+func OpenRecordSource(path string) (*RecordSource, error) {
+	f, info, err := openNoFollow(path, os.O_RDONLY, 0, "read")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return err
+	return &RecordSource{File: f, before: info}, nil
+}
+
+// ErrSourceChanged means a merge or review invalidated an in-flight answer.
+var ErrSourceChanged = errors.New("evidence changed while reading the answer")
+
+// LockReviewRead keeps an appendable review file stable while reading.
+// The caller closes the file or unlocks it before a slow transfer.
+func LockReviewRead(f *os.File) error {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return ErrSessionBusy
 	}
-	if c.Guard != nil {
-		if err := c.Guard(f); err != nil {
-			f.Close()
+	return err
+}
+
+// The pipeline lock protects timeline replacements. Reviews can also append
+// verdicts in place. Pin that prefix with a shared lock through publication.
+// Never wait for a second record lock. The two names could even be hard links.
+func (s *RecordSource) check() error {
+	if s.before.Name() == FindingsFile {
+		if err := LockReviewRead(s.File); err != nil {
 			return err
 		}
 	}
-	if err := writeRecords(f, c.Records); err != nil {
-		f.Close()
-		return fmt.Errorf("write %s: %w", filepath.Base(c.Path), err)
-	}
-	// Close releases the lock with the descriptor.
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(c.Path), err)
+	now, err := os.Lstat(s.Name())
+	if err != nil || !os.SameFile(s.before, now) || s.before.Size() != now.Size() || !s.before.ModTime().Equal(now.ModTime()) {
+		return fmt.Errorf("%w. Check %s and try again", ErrSourceChanged, s.before.Name())
 	}
 	return nil
 }
 
-// commitFile is the subset of *os.File that writeRecords needs; a fake satisfies
-// it in tests to exercise the truncate-then-write rollback.
-type commitFile interface {
-	io.Writer
-	Truncate(size int64) error
-	Seek(offset int64, whence int) (int64, error)
+// Commit is a whole-file replacement of a session JSONL file.
+type Commit struct {
+	Path    string                        // the file to replace
+	Source  *RecordSource                 // validation input, closed by the caller after commit
+	Records [][]byte                      // each encoded record, without its newline
+	Guard   func(current io.Reader) error // refuse the replacement by returning an error
 }
 
-// writeRecords replaces f's contents with records, one per line, rolling the file
-// back to empty if the write only partly lands. See CommitRecords for why the set
-// is buffered whole and why the failure state is an empty file.
-func writeRecords(f commitFile, records [][]byte) error {
-	var buf bytes.Buffer
-	for _, r := range records {
-		buf.Write(r)
-		buf.WriteByte('\n')
+// lockRecords locks the current file. A writer can open the old file and
+// wait on its lock while another writer atomically replaces it. In that
+// case reopen the replacement before checking or appending a decision.
+func lockRecords(path string, flags int) (*os.File, error) {
+	for {
+		f, err := OpenFileNoFollow(path, flags, 0)
+		if err != nil {
+			return nil, err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			f.Close()
+			return nil, err
+		}
+		locked, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		current, err := os.Lstat(path)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		if os.SameFile(locked, current) {
+			return f, nil
+		}
+		f.Close()
 	}
-	if err := f.Truncate(0); err != nil {
+}
+
+// CommitRecords checks for human decisions under the same lock as
+// AppendRecord. Stage the entire answer before replacing the file so that
+// a short write, close error or concurrent read cannot lose prior records.
+// Callers check the size limits while they still have each record's ID.
+func CommitRecords(c Commit) error {
+	// First creation has no target to lock. Replacements also need the
+	// directory lock so a merge cannot race the final source check.
+	dir, err := LockPipeline(filepath.Dir(c.Path))
+	if err != nil {
 		return err
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
+	defer dir.Close()
+	f, err := lockRecords(c.Path, os.O_RDWR)
+	if os.IsNotExist(err) {
+		return commitUnderLock(c, bytes.NewReader(nil))
+	}
+	if err != nil {
 		return err
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
-		// Best-effort roll back to an empty (parseable, re-ingestable) file, then
-		// surface the original error.
-		f.Truncate(0)
-		return err
+	defer f.Close()
+	return commitUnderLock(c, f)
+}
+
+func commitUnderLock(c Commit, current io.Reader) error {
+	if c.Source != nil {
+		if err := c.Source.check(); err != nil {
+			return err
+		}
+	}
+	if c.Guard != nil {
+		if err := c.Guard(current); err != nil {
+			return err
+		}
+	}
+	err := writeAtomic(c.Path, 0o644, func(dst io.Writer) error {
+		w := recordBuffer(dst, len(c.Records))
+		for _, record := range c.Records {
+			if _, err := w.Write(record); err != nil {
+				return err
+			}
+			if err := w.WriteByte('\n'); err != nil {
+				return err
+			}
+		}
+		return w.Flush()
+	})
+	if err != nil {
+		return fmt.Errorf("write %s: %w", filepath.Base(c.Path), err)
 	}
 	return nil
 }

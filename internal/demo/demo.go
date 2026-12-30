@@ -7,7 +7,7 @@ package demo
 import (
 	"bytes"
 	"context"
-	"embed"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,12 +24,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 //go:embed assets/index.html
-var assets embed.FS
+var page []byte
+
+// captureMux keeps ownership of the streams with the server that drains them.
+type captureMux struct {
+	*http.ServeMux
+	capture  *server
+	once     sync.Once
+	closeErr error
+}
 
 type server struct {
 	mu           sync.Mutex
@@ -37,7 +45,7 @@ type server struct {
 	rawEvents    *os.File
 	t0           int64 // manifest t0_epoch_ms, anchoring the interaction shape check
 	// entryBytes is the running total of accepted interactions' *wrapped*
-	// timeline-entry size, id growth included (see idGrowth) — a lower-bound
+	// timeline-entry size, id growth included (see timeline.EventIDGrowth) — a lower-bound
 	// estimate of what those records contribute to timeline.jsonl once merge's
 	// WriteJSONL writes it, not their raw interactions.jsonl bytes and not the
 	// transcript-derived speech entries WriteJSONL also writes into the same
@@ -46,7 +54,7 @@ type server struct {
 	// serveOn), so starting this at zero tracks the file exactly.
 	// entryCount is the running count backing it, needed to charge each
 	// record the same real-id growth eventIDGrowthMargin bounds per record
-	// (see idGrowth): merge assigns "ev-%03d" by an interaction's position
+	// (see timeline.EventIDGrowth): merge assigns "ev-%03d" by an interaction's position
 	// among every interaction in interactions.jsonl, one-to-one with capture
 	// order, so entryCount+1 is always the ordinal the next accepted record
 	// would get.
@@ -87,8 +95,9 @@ const shutdownTimeout = 5 * time.Second
 const maxBatchBody = 8 << 20
 
 // Run starts the demo capture server on addr, creating a new session
-// directory under outRoot. It blocks until the process is interrupted.
-func Run(addr, outRoot string) error {
+// directory under outRoot. The next steps use the supplied shell command.
+// Run blocks until the process is interrupted.
+func Run(addr, outRoot, command string) error {
 	// Bind before the session directory exists. The CLI's CheckAddr already
 	// refuses a malformed -addr up front, but a well-formed address can still
 	// fail to bind (the port is taken, or the host cannot be listened on), and
@@ -101,7 +110,7 @@ func Run(addr, outRoot string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := session.Create(outRoot, time.Now(), session.Manifest{
+	lock, err := session.Create(outRoot, time.Now(), session.Manifest{
 		App:         DefaultApp,
 		Participant: "P1",
 		Tasks:       []string{DefaultTask},
@@ -110,32 +119,48 @@ func Run(addr, outRoot string) error {
 		ln.Close()
 		return err
 	}
+	defer lock.Close()
+	dir := lock.Name()
 
 	srv, err := serveOrCleanup(ln, addr, dir)
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf(`testimony demo — capture session started
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := printInstructions(os.Stdout, dir, displayAddr(srv, addr), command); err != nil {
+		return errors.Join(fmt.Errorf("write stdout for demo session %s: %w", session.SafeText(dir), err), Shutdown(srv))
+	}
+	<-ctx.Done()
+	return Shutdown(srv)
+}
+
+func printInstructions(out io.Writer, dir, addr, command string) error {
+	arg := session.ShellPath(dir)
+	_, err := fmt.Fprintf(out, `testimony record clicks — capture session started
 
   session dir : %s
   url         : %s
 
-  1. Start your voice/screen recorder NOW (QuickTime → File → New Audio Recording).
-  2. Say “session start” aloud, open the URL, and think aloud while you explore.
-  3. When done: stop the recorder, press Ctrl+C here, then:
+  The demo captures clicks and inputs. Voice is optional.
+  To include voice, start an external recorder and say “session start” aloud.
 
-       testimony transcribe -session %s -audio <your-recording.m4a>
-       testimony merge      -session %s
-       testimony report     -session %s
+  Open the URL and explore the demo. Press Ctrl+C here when you finish.
 
-`, dir, DisplayURL(displayAddr(srv, addr)), dir, dir, dir)
+  If you recorded audio, stop the recorder and replace your-recording.m4a
+  with the path to your recording in this command.
 
-	// Block until interrupted, then shut the server down cleanly.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	<-ctx.Done()
-	return Shutdown(srv)
+       %s transcribe -session %s -audio your-recording.m4a
+
+  For clicks alone, skip transcription. In either case, run these commands
+  to build your timeline and report.
+
+       %s merge -session %s
+       %s report -session %s
+
+`, session.SafeText(dir), DisplayURL(addr), command, arg, command, arg, command, arg)
+	return err
 }
 
 // Shutdown stops a capture server returned by Serve, under a deadline. It is
@@ -148,10 +173,22 @@ func Run(addr, outRoot string) error {
 func Shutdown(srv *http.Server) error {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
-		return srv.Close()
+	err := srv.Shutdown(ctx)
+	if err != nil {
+		err = srv.Close()
 	}
-	return nil
+	// Serve returns before active requests drain. Close here, after Shutdown,
+	// and serialize with any final append in the forced-close case.
+	if mux, ok := srv.Handler.(*captureMux); ok {
+		mux.once.Do(func() {
+			s := mux.capture
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			mux.closeErr = errors.Join(s.interactions.Close(), s.rawEvents.Close())
+		})
+		return errors.Join(err, mux.closeErr)
+	}
+	return err
 }
 
 // Serve starts the demo capture server on addr, appending its two interaction
@@ -256,11 +293,10 @@ func serveOn(ln net.Listener, addr, dir string) (*http.Server, error) {
 	// signal that a remote participant's session recorded nothing was merge
 	// counting 0 events.
 	if !loopbackHost(ln.Addr().String()) {
-		fmt.Fprintf(os.Stderr, "testimony demo: warning: bound to %s, but capture posts are accepted from loopback clients only — a page opened from another device is served yet records nothing\n", ln.Addr().String())
+		fmt.Fprintf(os.Stderr, "testimony: demo capture warning: bound to %s, but capture posts are accepted from loopback clients only — a page opened from another device is served yet records nothing\n", ln.Addr().String())
 	}
-	// The two stream files use direct O_APPEND writes (no buffering), so their
-	// data is durable without an explicit Close; the OS reclaims them on exit,
-	// as before. Not closing them on Shutdown avoids racing an in-flight write.
+	// Shutdown closes both streams after draining the server, under
+	// the same lock as the final append.
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -297,8 +333,9 @@ func serveOn(ln net.Listener, addr, dir string) (*http.Server, error) {
 // through refuseWrite — 404 naming the unknown path under "/api/", 405 for a
 // non-GET method anywhere else — so every refusal reaches the terminal, as
 // refuseWrite's contract requires. The two exact endpoints are untouched.
-func newMux(s *server) *http.ServeMux {
+func newMux(s *server) *captureMux {
 	mux := http.NewServeMux()
+	pageSize := strconv.Itoa(len(page))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Serving the page is a read; anything else here is a write attempt
 		// against a path that captures nothing.
@@ -307,16 +344,18 @@ func newMux(s *server) *http.ServeMux {
 			refuseWrite(w, r, fmt.Sprintf("method %s on %q", r.Method, r.URL.Path), "GET or HEAD only", http.StatusMethodNotAllowed)
 			return
 		}
-		b, _ := assets.ReadFile("assets/index.html")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(b)
+		w.Header().Set("Content-Length", pageSize)
+		if r.Method == http.MethodGet {
+			w.Write(page)
+		}
 	})
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		refuseWrite(w, r, fmt.Sprintf("unknown capture path %q", r.URL.Path), "unknown capture endpoint", http.StatusNotFound)
 	})
 	mux.HandleFunc("/api/interactions", s.handleInteraction)
 	mux.HandleFunc("/api/events", s.handleRawEvents)
-	return mux
+	return &captureMux{ServeMux: mux, capture: s}
 }
 
 // handleInteraction appends one normalised interaction (a single JSON object)
@@ -362,7 +401,7 @@ func (s *server) appendLines(w http.ResponseWriter, r *http.Request, f *os.File,
 		return
 	}
 
-	var lines [][]byte
+	var records bytes.Buffer
 	var entryLen int // this request's wrapped timeline-entry size; unset (0) for a batch
 	if batch {
 		var msgs []json.RawMessage
@@ -370,21 +409,23 @@ func (s *server) appendLines(w http.ResponseWriter, r *http.Request, f *os.File,
 			refuseWrite(w, r, "body is not a JSON array", "expected JSON array", http.StatusBadRequest)
 			return
 		}
+		// Compaction removes the brackets and commas, leaving room for one
+		// newline per element. Stage the whole validated batch in one buffer.
+		records.Grow(len(body))
 		for _, m := range msgs {
-			line, err := compactLine(m)
-			if err != nil {
+			start := records.Len()
+			if err := json.Compact(&records, m); err != nil {
 				refuseWrite(w, r, "invalid JSON in a batch element", "invalid JSON", http.StatusBadRequest)
 				return
 			}
-			if tooLongForJSONL(line) {
+			if tooLongForJSONL(records.Bytes()[start:]) {
 				refuseWrite(w, r, "batch element over the JSONL line limit", "record exceeds the readable JSONL line limit", http.StatusRequestEntityTooLarge)
 				return
 			}
-			lines = append(lines, line)
+			records.WriteByte('\n')
 		}
 	} else {
-		line, err := compactLine(body)
-		if err != nil {
+		if err := json.Compact(&records, body); err != nil {
 			refuseWrite(w, r, "invalid JSON", "invalid JSON", http.StatusBadRequest)
 			return
 		}
@@ -395,11 +436,13 @@ func (s *server) appendLines(w http.ResponseWriter, r *http.Request, f *os.File,
 		// session's merge after the participant has gone. This is the single-
 		// record interaction path only; a raw-event batch is archival and no
 		// reader constrains its element shape.
+		line := records.Bytes()
 		if tooLongForJSONL(line) {
 			refuseWrite(w, r, "record over the JSONL line limit", "record exceeds the readable JSONL line limit", http.StatusRequestEntityTooLarge)
 			return
 		}
-		if err := timeline.CheckInteraction(line, s.t0); err != nil {
+		rec, err := timeline.DecodeInteraction(line, s.t0)
+		if err != nil {
 			msg := fmt.Sprintf("interaction %v", err)
 			refuseWrite(w, r, msg, msg, http.StatusBadRequest)
 			return
@@ -410,11 +453,6 @@ func (s *server) appendLines(w http.ResponseWriter, r *http.Request, f *os.File,
 		// be larger than the record itself — so check the entry a record accepted
 		// here will become, not just the record, or a record this endpoint answers
 		// 204 to could still be one merge permanently refuses.
-		var rec timeline.Interaction
-		if err := json.Unmarshal(line, &rec); err != nil {
-			refuseWrite(w, r, "invalid JSON", "invalid JSON", http.StatusBadRequest)
-			return
-		}
 		n, err := session.EncodedLen(timeline.EventEntry(rec, s.t0))
 		if err != nil {
 			refuseWrite(w, r, "invalid JSON", "invalid JSON", http.StatusBadRequest)
@@ -425,79 +463,51 @@ func (s *server) appendLines(w http.ResponseWriter, r *http.Request, f *os.File,
 			refuseWrite(w, r, "interaction's timeline entry over the JSONL line limit", "record exceeds the readable JSONL line limit", http.StatusRequestEntityTooLarge)
 			return
 		}
-		lines = append(lines, line)
+		records.WriteByte('\n')
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// interactions.jsonl is one of ReadJSONL's total-size-capped artefacts, unlike
-	// events.rrweb.jsonl, which session.MaxJSONLBytes' own doc comment exempts as
-	// archival — merge reads interactions.jsonl through session.ReadJSONL, which
-	// refuses a file over MaxJSONLBytes outright. Each record above already fits
-	// MaxJSONLLine on its own, but nothing bounded how many accumulate: a sequence
-	// of individually-valid captures could each answer 204 and still leave the
-	// session's interactions.jsonl durably unmergeable — discovered only after the
-	// participant is gone, with no in-tool repair (merge refuses the file outright,
-	// so timeline.jsonl is never produced and report/analyze then fail for lack of
-	// it; nothing here can retroactively split interactions.jsonl back under the
-	// cap). Check the total this write would reach before committing it, the
-	// same write-before-read stance WriteJSONL and oversizedFindings take for
-	// their own artefacts. Batched raw-event uploads (events.rrweb.jsonl) skip
-	// this: they are archival and read by nothing that enforces a total.
-	//
-	// Fitting under interactions.jsonl's own raw-byte cap is not enough either:
-	// merge re-frames each record into a timeline entry (rebased t, a
-	// src/id/payload envelope) before session.WriteJSONL checks *that* total
-	// against the same cap, and the wrapped form runs larger than the raw one —
-	// the same gap the per-record tooLongOnceWrapped check above closes for one
-	// record at a time. Tracking only the raw total let a run of individually-
-	// valid, 204-accepted records cross the wrapped cap tens of thousands of
-	// records before the raw one caught up, durably bricking the session with no
-	// warning. entryBytes tracks the running wrapped event total the same way
-	// size tracks the running raw one, charged with idGrowth so it, like
-	// tooLongOnceWrapped, accounts for the real id merge assigns rather than
-	// EventEntry's fixed-width placeholder. It narrows this gap rather than
-	// closing it outright: timeline.jsonl also carries transcript's speech
-	// entries, written into the same file by the same merge call, which this
-	// endpoint has no way to see at capture time.
-	var grown int64
-	if !batch {
-		size, err := f.Seek(0, io.SeekEnd)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "testimony demo: capture write failed, event(s) dropped: %v\n", err)
-			http.Error(w, "capture write failed", http.StatusInternalServerError)
-			return
-		}
-		for _, l := range lines {
-			size += int64(len(l)) + 1
-		}
-		if size > session.MaxJSONLBytes {
-			refuseWrite(w, r, "capture would push interactions.jsonl over the session's JSONL file limit",
-				"session's captured interactions are at the file size limit; start a new session", http.StatusRequestEntityTooLarge)
-			return
-		}
-		grown = idGrowth(s.entryCount + 1)
-		if s.entryBytes+int64(entryLen)+grown > session.MaxJSONLBytes {
+	if err := s.commitCapture(f, records.Bytes(), batch, entryLen); err != nil {
+		switch {
+		case errors.Is(err, errTimelineFull):
 			refuseWrite(w, r, "capture's timeline entry would push the session's merged timeline over the JSONL file limit",
 				"session's captured interactions are at the file size limit; start a new session", http.StatusRequestEntityTooLarge)
-			return
+		case errors.Is(err, errInteractionsFull):
+			refuseWrite(w, r, "capture would push interactions.jsonl over the session's JSONL file limit",
+				"session's captured interactions are at the file size limit; start a new session", http.StatusRequestEntityTooLarge)
+		default:
+			// sendBeacon cannot report a server status back to the page.
+			fmt.Fprintf(os.Stderr, "testimony: demo capture write failed, event(s) dropped: %v\n", err)
+			http.Error(w, "capture write failed", http.StatusInternalServerError)
 		}
-	}
-	if err := appendRecords(f, lines); err != nil {
-		// The capture was not persisted. Tell the client so it does not treat a
-		// dropped event as recorded (it answers the 500 rather than a 204), and log
-		// to the operator's terminal: the client uses sendBeacon, which cannot report
-		// a server status back to the page, so this line is the only signal the person
-		// running the session gets that their evidence stream has started dropping.
-		fmt.Fprintf(os.Stderr, "testimony demo: capture write failed, event(s) dropped: %v\n", err)
-		http.Error(w, "capture write failed", http.StatusInternalServerError)
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// commitCapture serializes only file operations and counters. Shutdown must
+// be able to close the streams while a response or diagnostic write stalls.
+func (s *server) commitCapture(f appendFile, records []byte, batch bool, entryLen int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Archival batches have no total limit. For interactions, budget both
+	// the raw file (in appendRecords) and the larger merged timeline,
+	// including any extra digits in the event ID assigned at merge.
+	var added int64
 	if !batch {
-		s.entryBytes += int64(entryLen) + grown
+		added = int64(entryLen) + timeline.EventIDGrowth(s.entryCount+1)
+		if s.entryBytes+added > session.MaxJSONLBytes {
+			return errTimelineFull
+		}
+	}
+	if err := appendRecords(f, records, batch); err != nil {
+		return err
+	}
+	if !batch {
+		s.entryBytes += added
 		s.entryCount++
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // appendFile is the subset of *os.File that appendRecords needs; a fake
@@ -508,44 +518,39 @@ type appendFile interface {
 	Truncate(size int64) error
 }
 
-// appendRecords writes each line and its terminating newline to f. os.File.Write
-// gives no atomicity guarantee: a full disk fills the remaining space and returns
-// a short count, so a bare Write can persist a truncated, newline-less prefix
-// (e.g. `{"t":123,"kind":"cl`) before ENOSPC surfaces. That partial line would
-// join the next successful write into one malformed physical record and break
-// the JSONL reader for the whole file. So on any write error appendRecords
-// truncates f back to the length it had before the failing write, so no partial
-// line survives — the caller only reports the drop, the file stays clean.
-func appendRecords(f appendFile, lines [][]byte) error {
-	for _, l := range lines {
-		before, err := f.Seek(0, io.SeekEnd)
-		if err != nil {
-			return err
+var (
+	errInteractionsFull = errors.New("interactions file is full")
+	errTimelineFull     = errors.New("timeline is full")
+)
+
+// appendRecords appends the compact JSONL for one request in a single write.
+// A short write can leave a partial record. Keep complete lines and roll
+// back only the incomplete suffix so the next append starts on a fresh line.
+func appendRecords(f appendFile, records []byte, batch bool) error {
+	if len(records) == 0 {
+		return nil
+	}
+	before, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if !batch && before > session.MaxJSONLBytes-int64(len(records)) {
+		return errInteractionsFull
+	}
+	n, err := f.Write(records)
+	if n < len(records) {
+		complete := bytes.LastIndexByte(records[:n], '\n') + 1
+		if n != complete {
+			f.Truncate(before + int64(complete))
 		}
-		if _, err := f.Write(append(l, '\n')); err != nil {
-			// Best-effort roll back any partial bytes; surface the original error.
-			f.Truncate(before)
-			return err
+		if err == nil {
+			return io.ErrShortWrite
 		}
 	}
-	return nil
+	return err
 }
 
-// compactLine canonicalises one accepted JSON value into a single newline-free
-// physical line. json.Compact strips insignificant whitespace — including the
-// raw newlines JSON permits between tokens — so one accepted value maps to
-// exactly one JSONL line and cannot be split across lines, which would corrupt
-// interactions.jsonl / events.rrweb.jsonl and break merge's line-by-line
-// reader. It also rejects invalid JSON (replacing the previous json.Valid gate).
-func compactLine(b []byte) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, b); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// tooLongForJSONL reports whether line, plus the newline appendRecords adds,
+// tooLongForJSONL reports whether line, plus its terminating newline,
 // would exceed what session.ReadJSONL and analyze.Load can scan back. It is
 // checked before anything is written, so a batch carrying one over-long record
 // is refused whole rather than leaving the records before it on disk followed by
@@ -570,22 +575,6 @@ const eventIDGrowthMargin = 32
 // writes timeline.jsonl.
 func tooLongOnceWrapped(entryLen int) bool {
 	return entryLen+eventIDGrowthMargin > session.MaxJSONLLine
-}
-
-// idGrowth is the total-size guard's twin of eventIDGrowthMargin: how many
-// bytes longer nth — the real, 1-based ordinal merge's "ev-%03d" would give
-// an interaction at this position among every interaction in the session —
-// runs than the "ev-001" placeholder EventEntry sizes it with. A flat
-// eventIDGrowthMargin is cheap paid once per record; charging that same 32
-// bytes into a running total for every one of a session's records would waste
-// a real fraction of the file's capacity for growth that stays 0 until the
-// 1000th interaction (up to a third of it, on the smallest legal entries), so
-// this charges only what nth's own digit count actually adds.
-func idGrowth(nth int64) int64 {
-	if nth < 1000 {
-		return 0
-	}
-	return int64(len(strconv.FormatInt(nth, 10))) - 3
 }
 
 // allowWrite guards the capture write endpoints against cross-origin forgery
@@ -629,7 +618,7 @@ func allowWrite(w http.ResponseWriter, r *http.Request) bool {
 // guard, a malformed or mis-shaped record, or an over-long body. Every
 // refusal path answers through this one helper so none can go silent again.
 func refuseWrite(w http.ResponseWriter, r *http.Request, reason, status string, code int) {
-	fmt.Fprintf(os.Stderr, "testimony demo: capture write refused (%s) from %s\n", reason, r.RemoteAddr)
+	fmt.Fprintf(os.Stderr, "testimony: demo capture write refused (%s) from %s\n", reason, r.RemoteAddr)
 	http.Error(w, status, code)
 }
 

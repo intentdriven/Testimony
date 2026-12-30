@@ -10,7 +10,7 @@ import (
 	"math"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // Asciicast event codes. Only output becomes records; the rest are dropped and
@@ -127,10 +127,8 @@ type castEvent struct {
 // written, because the whole scan runs before any file in the session changes.
 func scanCast(r io.Reader, name string, onHeader func(castHeader) error, fn func(castEvent) error) (castHeader, error) {
 	var hdr castHeader
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), maxCastLine)
+	sc := session.NewLineScanner(r, maxCastLine, maxCastBytes)
 	line := 0
-	var total int64
 	// v2 keeps the previous absolute time; v3 keeps the running sum of intervals.
 	// Both are microseconds (castTimeGrain), so the sum is exact and the two
 	// formats' readings of one recording cannot diverge: each event's time is
@@ -138,17 +136,11 @@ func scanCast(r io.Reader, name string, onHeader func(castHeader) error, fn func
 	// millisecond a record records happens once more, downstream, from the same
 	// integer whichever format was read.
 	var clock int64
+	var parser eventParser
 	haveHeader := false
 	for sc.Scan() {
 		line++
 		raw := sc.Bytes()
-		// Counted before the blank-line skip, and including the newline, exactly
-		// as session.ReadJSONL counts, so a file padded with blank lines past the
-		// cap is refused rather than scanned past forever.
-		total += int64(len(raw)) + 1
-		if total > maxCastBytes {
-			return hdr, fmt.Errorf("%s: exceeds %d bytes across %d lines; refusing to read", name, maxCastBytes, line)
-		}
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
@@ -165,7 +157,7 @@ func scanCast(r io.Reader, name string, onHeader func(castHeader) error, fn func
 			}
 			continue
 		}
-		ev, err := parseEvent(raw, name, line, *hdr.Version, &clock)
+		ev, err := parser.parse(raw, name, line, *hdr.Version, &clock)
 		if err != nil {
 			return hdr, err
 		}
@@ -215,35 +207,33 @@ func parseHeader(raw []byte, name string, line int) (castHeader, error) {
 	if traw, ok := obj["timestamp"]; ok && !isJSONNull(traw) {
 		var ts int64
 		if err := json.Unmarshal(traw, &ts); err != nil {
-			return hdr, fmt.Errorf("%s:%d: asciicast header timestamp %s is not an integer number of seconds; pass -offset SECONDS to anchor the cast explicitly", name, line, literal(traw))
+			return hdr, fmt.Errorf("%s:%d: asciicast header timestamp %s is not an integer number of seconds; correct or remove the timestamp field before using -offset SECONDS", name, line, literal(traw))
 		}
 		hdr.Timestamp = &ts
 	}
 	return hdr, nil
 }
 
-// parseEvent decodes one [time, code, data] line and resolves its time onto the
+// eventParser reuses the three field destinations for one scan. Each valid
+// tuple sets all three. Any missing, null or mistyped value ends the scan.
+type eventParser struct {
+	seconds    float64
+	code, data string
+	fields     []any
+}
+
+// parse decodes one [time, code, data] line and resolves its time onto the
 // absolute recording clock, in microseconds. clock carries the previous event's
 // absolute time (v2) or the running interval sum (v3) across calls.
-func parseEvent(raw []byte, name string, line, version int, clock *int64) (castEvent, error) {
-	malformed := fmt.Errorf("%s:%d: malformed asciicast event (expected [time, code, data])", name, line)
-	var el []json.RawMessage
-	if err := json.Unmarshal(raw, &el); err != nil || len(el) != 3 {
-		return castEvent{}, malformed
+func (p *eventParser) parse(raw []byte, name string, line, version int, clock *int64) (castEvent, error) {
+	if p.fields == nil {
+		p.fields = []any{&p.seconds, &p.code, &p.data}
 	}
-	var t float64
-	var code, data string
-	// An out-of-range numeric literal (1e400) lands here too: encoding/json
-	// refuses it into a float64 rather than yielding +Inf.
-	if err := json.Unmarshal(el[0], &t); err != nil {
-		return castEvent{}, malformed
+	// A slice retains the actual arity and JSON null clears an interface.
+	if json.Unmarshal(raw, &p.fields) != nil || len(p.fields) != 3 || p.fields[0] == nil || p.fields[1] == nil || p.fields[2] == nil {
+		return castEvent{}, fmt.Errorf("%s:%d: malformed asciicast event (expected [time, code, data])", name, line)
 	}
-	if err := json.Unmarshal(el[1], &code); err != nil {
-		return castEvent{}, malformed
-	}
-	if err := json.Unmarshal(el[2], &data); err != nil {
-		return castEvent{}, malformed
-	}
+	t := p.seconds
 	// Bound the value before it reaches the grain: int64(math.Round(x)) has no
 	// defined answer for a float past the integer range, so a 1e300 time (or
 	// interval) must be refused here rather than converted. The bound is the
@@ -256,13 +246,13 @@ func parseEvent(raw []byte, name string, line, version int, clock *int64) (castE
 	switch version {
 	case 2:
 		// v2 times are absolute seconds since recording start.
-		if us < *clock {
+		if t < 0 || us < *clock {
 			return castEvent{}, fmt.Errorf("%s:%d: event time %g precedes the previous event's %g; asciicast v2 times must not decrease", name, line, t, float64(*clock)/castTimeGrain)
 		}
 		*clock = us
 	default:
 		// v3 times are intervals since the previous event.
-		if us < 0 {
+		if t < 0 {
 			return castEvent{}, fmt.Errorf("%s:%d: event interval %g is negative; asciicast v3 intervals must not be negative", name, line, t)
 		}
 		*clock += us
@@ -270,7 +260,7 @@ func parseEvent(raw []byte, name string, line, version int, clock *int64) (castE
 	if *clock > maxCastMicros || *clock < -maxCastMicros {
 		return castEvent{}, fmt.Errorf("%s:%d: event time %gs exceeds %g seconds; that is no recording clock", name, line, float64(*clock)/castTimeGrain, maxCastSeconds)
 	}
-	return castEvent{Line: line, US: *clock, Code: code, Data: data}, nil
+	return castEvent{Line: line, US: *clock, Code: p.code, Data: p.data}, nil
 }
 
 // isJSONNull reports whether a raw JSON value is the literal null, which this

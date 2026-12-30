@@ -1,5 +1,6 @@
 ---
 id: itd-11
+impact: additive
 slug: terminal-cast-import
 spec_id: spc-2609120417486971
 kind: standalone
@@ -19,7 +20,7 @@ severity: major
 
 ## Why This Matters
 
-The evidence need is the one itd-6 identified, unchanged: the pipeline's model wants a structured, timestamped, text-searchable interaction stream for terminal targets, the codebase-mapping intent's acceptance criteria (itd-3) already assume a cast stream exists, and asciinema's asciicast formats already *are* that stream — no instrumentation of the tool under test. Without it, CLI sessions degrade to the weakest and most expensive evidence channel.
+Terminal sessions need searchable output on the same clock as the participant's speech. Asciinema provides the stream without instrumentation of the application under test. Terminal mapping (itd-2609152113364815) depends on these events. Web mapping (itd-3) uses selectors and routes.
 
 There are now two asciicast formats in the wild, and the import must accept both. asciinema 3.0 (September 2025, a Rust rewrite) made asciicast **v3** the default output format: its event times are *intervals since the previous event*, where v2's are *absolute seconds since recording start* — a file-corrupting difference if a v3 cast is read with v2 semantics, since every event after the first drifts steadily earlier than reality. Homebrew — the recommended install on macOS, the target platform — ships the 3.x line (3.2.1 at the time of writing), so a fresh `brew install asciinema` produces v3 casts by default; meanwhile PyPI's latest release is still 2.4.0 (October 2023) and Debian packages the same, so v2-only recorders remain widespread indefinitely. The 3.x CLI can be told to write v2 (`--output-format asciicast-v2`), but the 2.x CLI rejects that flag outright, so no single recommended invocation works across both lines. The decoupled delivery shape absorbs this cleanly: the operator records with whatever asciinema they have, and the import step sniffs the header's `version` field and anchors each format by its own semantics — the churn is a parsing concern solved once, in one function, rather than a binary-version matrix inside `record`.
 
@@ -37,7 +38,7 @@ Alternatives considered and set aside: plain `script(1)` is universally availabl
 - Output events larger than a JSONL line split across consecutive records at safe boundaries, never truncated — evidence is not silently dropped.
 - Output-only capture guidance: the recommended invocation is plain `asciinema rec session.cast` on either CLI line, which records what the terminal displays, never raw keystrokes — input capture is opt-in on both lines (`--stdin` on 2.x; `--capture-input`/`-I`, with `--stdin` kept as an alias, on 3.x) and the guidance says to opt out, so a password typed at a suppressed-echo prompt cannot land in the evidence. Any `i` (input) events present in a handed-over cast are dropped at import, never normalised into the interaction stream.
 - Documenting the terminal path: the archival cast in the session-directory reference, a how-to for the two-terminal session (`record` in one, `asciinema rec` in the one where the work happens), and guidance-only install pointers for asciinema as the suggested recorder.
-- A privacy warning in the terminal how-to: terminal output routinely carries usernames, hostnames, absolute paths, environment values, and occasionally secrets printed by tools, and `analyze` sends timeline text to a model — the how-to tells the operator to review or redact the session before running `analyze`, in exactly the way the browser path never had to, because a shell shows more of the machine than a demo app does.
+- A privacy warning in the terminal how-to. Output can include identifying details and confidential values. The CLI emits a request that includes the timeline. The operator reviews or redacts that material before handing it to a separate analysis host.
 - `merge`, `report`, `analyze`, and `review` unchanged — the timeline schema learns no new source type.
 
 ## What's Out of Scope
@@ -46,7 +47,7 @@ Alternatives considered and set aside: plain `script(1)` is universally availabl
 - Keystroke capture (`--stdin` on the 2.x line, `--capture-input`/`-I` on 3.x); the suppressed-echo password hazard identified in spc-3 carries forward unchanged.
 - Accepting formats other than asciicast v2 and v3 — asciicast v1, `script(1)` timing pairs, shell history — noted above as considered and set aside.
 - Forcing or converting between cast format versions at record time (`--output-format`); the operator records with whatever their asciinema writes, and the importer meets the file where it is.
-- Resolving cast-stream anchors to source locations; that is the codebase-mapping step (itd-3), which this intent unblocks rather than performs.
+- Resolving terminal events to source locations belongs to the terminal mapping intent (itd-2609152113364815).
 - TUI redraw handling beyond preserving the raw cast; line-oriented CLI sessions are the target.
 - The installer behaviour change to `whisper.cpp` that spc-3 bundled — unrelated scope, deliberately not carried into this intent.
 - Replaying a `.cast` as video; the stream is evidence and analysis input, not a playback surface.

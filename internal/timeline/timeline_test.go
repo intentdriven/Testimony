@@ -1,19 +1,33 @@
 package timeline
 
 import (
+	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 const t0 = int64(1_784_300_400_000) // arbitrary session anchor, epoch ms
 
-func sample() []Entry {
+// BuildEntries collects the production merge stream for test comparisons.
+func BuildEntries(t0EpochMS int64, utts []Utterance, ints []Interaction) []MergedEntry {
+	entries := make([]MergedEntry, len(utts)+len(ints))
+	next := mergeReader(t0EpochMS, utts, ints)
+	for i := range entries {
+		entries[i] = *next()
+	}
+	return entries
+}
+
+func sample(t *testing.T) []Entry {
+	t.Helper()
 	utts := []Utterance{
 		{ID: "utt-001", T0: 8.0, T1: 12.5, Speaker: "P1", Text: "I'll change my display name."},
 		{ID: "utt-002", T0: 22.0, T1: 28.0, Speaker: "P1", Text: "I clicked save and nothing happened."},
@@ -24,11 +38,19 @@ func sample() []Entry {
 		{T: t0 + 24_100, Kind: "click", Selector: "[data-testid=save-btn]"},       // 24.1s → in utt-002 span
 		{T: t0 + 29_900, Kind: "click", Selector: "[data-testid=tab-appearance]"}, // 29.9s → within utt-002 end+2.5
 	}
-	return BuildEntries(t0, utts, ints)
+	path := filepath.Join(t.TempDir(), session.TimelineFile)
+	if err := session.WriteJSONL(path, BuildEntries(t0, utts, ints)); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ReadEntries(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
 }
 
 func TestBuildEntriesSortsByTime(t *testing.T) {
-	entries := sample()
+	entries := sample(t)
 	if len(entries) != 6 {
 		t.Fatalf("want 6 entries, got %d", len(entries))
 	}
@@ -425,6 +447,34 @@ func TestMergeAcceptsUtteranceAtT0(t *testing.T) {
 	}
 }
 
+func TestMergeOmitsUnalignedWords(t *testing.T) {
+	dir := t.TempDir()
+	if err := session.SaveManifest(dir, session.Manifest{Session: "s", T0EpochMS: t0}); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"id":"utt-001","t0":-1,"t1":2,"text":"I clicked save but nothing happened","words":[` +
+		`{"w":"I","t":-0.5},{"w":"clicked","t":0},{"w":"save"},{"w":"but","t":null},` +
+		`{"w":"nothing","t":1e12},{"w":"\u200b","t":1.2},{"w":"happened","t":1.5}]}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, session.TranscriptFile), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Merge(dir); err != nil {
+		t.Fatal(err)
+	}
+	type merged struct {
+		Payload Utterance `json:"payload"`
+	}
+	entries, err := session.ReadJSONL[merged](filepath.Join(dir, session.TimelineFile))
+	if err != nil || len(entries) != 1 || entries[0].Payload.Text != "I clicked save but nothing happened" {
+		t.Fatalf("missing utterance: %v, %v", entries, err)
+	}
+	got := entries[0].Payload.Words
+	want := []Word{{"I", -0.5}, {"clicked", 0}, {"happened", 1.5}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("aligned words = %v, want %v", got, want)
+	}
+}
+
 // TestMergeDefaultsUtteranceMissingT1ToT0 pins the deliberate asymmetry between
 // the two transcript times: a missing end cannot move an utterance to a moment
 // it did not occur, so it is defaulted to t0 rather than refused, matching the
@@ -457,8 +507,46 @@ func TestMergeDefaultsUtteranceMissingT1ToT0(t *testing.T) {
 	}
 }
 
+func TestEventsNearDecimalBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		start, end, window, boundary float64
+	}{
+		{2.6, 3, 2.5, 0.1},
+		{0.2, 0.7, 0.1, 0.8},
+		{-3, -2.6, 2.5, -0.1},
+		{0.7, 0.9, -0.1, 0.8},
+		{0.0000001, 0.0000001, 0, 0.0000001},
+	} {
+		u := Entry{T: tc.start, Src: "speech", Payload: map[string]any{"t1": tc.end}}
+		events := []Entry{{T: tc.boundary, Src: "event", ID: "boundary"}}
+		if got := EventsNear(events, u, tc.window); len(got) != 1 {
+			t.Errorf("span [%v, %v], window %v: lost event at %v", tc.start, tc.end, tc.window, tc.boundary)
+		}
+	}
+}
+
+func TestWindowBoundsRemainOrderedAcrossPrecisionChanges(t *testing.T) {
+	for _, center := range []float64{0.019, -0.019, 2.6, -2.6} {
+		for _, window := range []float64{0.3, -0.3, 2.5, 0.00000001} {
+			var prevLo, prevHi = math.Inf(-1), math.Inf(-1)
+			for _, at := range []float64{math.Nextafter(center, math.Inf(-1)), center, math.Nextafter(center, math.Inf(1))} {
+				lo, hi := WindowBounds(at, at, window)
+				if lo < prevLo || hi < prevHi {
+					t.Errorf("center %g, window %g: bounds (%g, %g) decrease at %g to (%g, %g)", center, window, prevLo, prevHi, at, lo, hi)
+				}
+				prevLo, prevHi = lo, hi
+			}
+		}
+	}
+	// An ordinary timestamp between microseconds keeps its precision.
+	const t0 = 0.0000004
+	if lo, hi := WindowBounds(t0, t0, 0); lo != t0 || hi != t0 {
+		t.Errorf("fine timestamp changed to (%g, %g)", lo, hi)
+	}
+}
+
 func TestEventsNearWindow(t *testing.T) {
-	entries := sample()
+	entries := sample(t)
 	var speech []Entry
 	for _, e := range entries {
 		if e.Src == "speech" {
@@ -702,5 +790,81 @@ func TestReadEntriesRejectsOversizedT1(t *testing.T) {
 	_, err := ReadEntries(path)
 	if err == nil || !strings.Contains(err.Error(), "entry 1") || !strings.Contains(err.Error(), "t1") || !strings.Contains(err.Error(), "exceed") {
 		t.Fatalf("expected an oversized-t1 error naming entry 1, got %v", err)
+	}
+}
+
+func TestSpeechDoesNotBorrowPreviousWordTimes(t *testing.T) {
+	dir := t.TempDir()
+	const aligned = `{"t0":1,"t1":2,"text":"Save","words":[{"w":"Save","t":1},{"w":"now","t":1.5}]}` + "\n"
+	input := strings.Repeat(aligned, 25) +
+		`{"t0":2,"text":"Click","words":[{"w":"Click"},{"t":3}]}` + "\n" +
+		`{"t0":3,"text":"Done","words":[{"w":"Done","t":3}]}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, session.TranscriptFile), []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	us, _, err := readInputs(dir, session.Manifest{})
+	if err != nil || len(us) != 27 {
+		t.Fatalf("read %d utterances: %v", len(us), err)
+	}
+	if len(us[24].Words) != 2 || len(us[25].Words) != 0 || len(us[26].Words) != 1 || us[26].Words[0].W != "Done" {
+		t.Fatalf("alignment leaked across rows: %v", us[24:])
+	}
+}
+
+func TestMergeShortenedWordsCannotTimeNextUtterance(t *testing.T) {
+	dir := t.TempDir()
+	// The decoder accepts repeated keys. The last array in the first
+	// utterance shortens the slice, leaving a previously filled tail.
+	const input = `{"t0":1,"text":"Save","words":[{"w":"Save","t":1},{"w":"now","t":2}],"words":[{"w":"Save","t":1}]}` + "\n" +
+		`{"t0":3,"text":"Click here","words":[{"w":"Click","t":3},{"w":"here"}]}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, session.TranscriptFile), []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	us, _, err := readInputs(dir, session.Manifest{})
+	if err != nil || len(us) != 2 {
+		t.Fatalf("read %d utterances: %v", len(us), err)
+	}
+	if got := us[1].Words; len(got) != 1 || got[0] != (Word{W: "Click", T: 3}) {
+		t.Fatalf("only Click has an alignment in the second row, got %v", got)
+	}
+}
+
+func TestScanEntriesStopsBeforeNextReportRow(t *testing.T) {
+	dir := t.TempDir()
+	data := `{"t":1,"src":"speech","id":"utt-001"}` + "\ninvalid\n"
+	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	count := 0
+	err := ScanEntriesContext(ctx, dir, func(Entry, int) {
+		count++
+		cancel()
+	})
+	if count != 1 || !errors.Is(err, context.Canceled) {
+		t.Errorf("expected a canceled report after one row, got %d, %v", count, err)
+	}
+}
+
+func TestFilterPayloadBeforeNextEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), session.TimelineFile)
+	data := `{"t":1,"src":"speech","id":"utt-001","payload":{"words":[{"w":"Save","t":1}]}}` + "\ninvalid\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	rows, err := ReadEntriesContext(ctx, path, func(src string, payload map[string]any) map[string]any {
+		if src != "speech" || payload["words"] == nil {
+			t.Fatal("missing speech data")
+		}
+		calls++
+		cancel()
+		return nil
+	})
+	if calls != 1 || !errors.Is(err, context.Canceled) || rows != nil {
+		t.Errorf("expected the filter before the next row, got %d calls, %v, %v", calls, rows, err)
 	}
 }

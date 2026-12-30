@@ -18,7 +18,7 @@ window where the work happens, and hands the file over afterwards — the patter
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-session` | (required) | session directory |
+| `-session` | *(inferred)* | Session directory. Omit inside a directory with a Testimony session manifest. |
 | `-cast` | (optional) | asciicast file to import; omit to re-import the session's own `terminal.cast` |
 | `-offset` | derived | cast→session clock offset in seconds |
 

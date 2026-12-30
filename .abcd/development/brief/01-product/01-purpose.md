@@ -1,31 +1,21 @@
 # Purpose
 
-Testimony captures manual test and demo sessions the way usability research
-does it — a screen recording plus concurrent *think-aloud* narration — and
-turns them into machine-readable, time-aligned records: a word-timestamped
-transcript merged with a timestamped interaction stream. From there, an
-analysis layer derives findings (bugs, friction, inconsistencies,
-preferences), with codebase mapping as a future goal (see
-[`04-analysis.md`](04-analysis.md)). The name describes the artefact the
-pipeline produces — a first-person spoken account offered as evidence — and
-happens to begin with *test*.
+Testimony pairs a participant's words with clicks or terminal output on a
+shared clock. A recording can be audio only. A transcript can stand alone
+when there is no event stream. The operator can review findings, draft
+regression tests and [map confirmed web findings to code](04-analysis.md).
+Screen capture is optional. The name refers to the first-person account
+that supports a finding.
 
 ## Operating modes
 
-Two modes share the same capture rig:
-
-- **Mode A — testing our own applications.** A test user (initially the
-  maintainer) works through tasks in one of our applications while thinking
-  aloud. The goal is structured findings — bugs, friction points,
-  inconsistencies, preferences — each anchored to a moment in time, a UI
-  element, and ultimately a location in the codebase.
-- **Mode B — reference capture of existing applications.** The maintainer or
-  a participant demos third-party applications while narrating what they
-  like, dislike, or find notable. The goal is a tagged design-preferences
-  corpus feeding requirements and design decisions. Mode B has no access to
-  the target app's internals, so the transcript carries the semantic load,
-  with keyframes extracted from the video supplying the referents as a future
-  goal (see [`04-analysis.md`](04-analysis.md)).
+- **Mode A** covers tests of our own applications. The participant works
+  through a task while thinking aloud. The reviewer can trace each finding
+  to a quotation and the evidence around it. A selector or route connects
+  a web finding to an area of the application.
+- **Mode B** is the separate [reference capture intent](../../intents/planned/itd-4-reference-capture.md).
+  The tagged library, keyframe links and preference rubric lie outside
+  the current analysis workflow.
 
 ## Method grounding
 

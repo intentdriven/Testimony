@@ -1,6 +1,7 @@
 package transcribe
 
 import (
+	"encoding/binary"
 	"errors"
 	"io"
 	"math"
@@ -13,9 +14,28 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
+
+func TestWhisperXAutoHonorsHiddenGPUs(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, mask := range []string{"", "-1", "0"} {
+		t.Setenv("CUDA_VISIBLE_DEVICES", mask)
+		device, compute := resolveCompute("auto", "auto", "linux", cudaVisible)
+		wantDevice, wantCompute := "cpu", "int8"
+		if mask == "0" {
+			wantDevice, wantCompute = "cuda", "float16"
+		}
+		if device != wantDevice || compute != wantCompute {
+			t.Errorf("CUDA_VISIBLE_DEVICES=%q: got %s/%s, want %s/%s", mask, device, compute, wantDevice, wantCompute)
+		}
+	}
+}
 
 // mapFixture parses a committed engine-output fixture, maps it with the
 // given offset, and returns the utterances plus the transcript lines as
@@ -122,9 +142,8 @@ func TestWhisperCppFixture(t *testing.T) {
 // segment-level start/end were value-typed float64, so a segment whose start
 // whisperx omitted decoded to 0 and mapSegments filed Bob's remark as an
 // utterance beginning at session time 0 — speech planted at the head of the
-// evidence record, with nothing to say the engine never placed it. The
-// word-level fields were already pointers, which is what made the segment-level
-// omission an oversight rather than a choice. A missing end is refused too: it
+// evidence record, with nothing to say the engine never placed it.
+// A missing end is refused too: it
 // would otherwise collapse t1 onto t0 and shrink the window EventsNear joins
 // interactions over.
 func TestWhisperXRejectsUntimedSegment(t *testing.T) {
@@ -231,6 +250,22 @@ func TestParseSegmentRejectsImplausibleTime(t *testing.T) {
 	}
 }
 
+func TestMapSegmentsNormalizesInvertedSpanAndBlankSpeaker(t *testing.T) {
+	utts, err := mapSegments([]segment{
+		{start: 4, end: 3, speaker: " \t ", text: "Alice speaks."},
+		{start: 5, end: 7, speaker: "Bob", text: "Bob answers."},
+	}, -6)
+	if err != nil || len(utts) != 2 {
+		t.Fatalf("utterances: %v, %v", utts, err)
+	}
+	if utts[0].T0 != -2 || utts[0].T1 != -2 || utts[0].Speaker != "P1" {
+		t.Errorf("want a zero-width span at -2s with the default speaker: %+v", utts[0])
+	}
+	if utts[1].T0 != -1 || utts[1].T1 != 1 || utts[1].Speaker != "Bob" {
+		t.Errorf("valid segment changed: %+v", utts[1])
+	}
+}
+
 func TestMapSegmentsNegativeOffset(t *testing.T) {
 	utts, err := mapSegments([]segment{
 		{start: 10.0, end: 12.345, text: " Carol pauses. ", words: []timeline.Word{{W: " Carol ", T: 10.004}}},
@@ -314,14 +349,14 @@ func TestCheckEntriesFitRefusesUnmergeableEntry(t *testing.T) {
 	if err != nil || ownLen != session.MaxJSONLLine {
 		t.Fatalf("test setup: want the utterance itself to land at exactly %d bytes, got %d, err %v", session.MaxJSONLLine, ownLen, err)
 	}
-	if err := checkEntriesFit([]timeline.Utterance{u}); err == nil {
+	if err := timeline.CheckTranscriptionSize(t.TempDir(), session.Manifest{}, []timeline.Utterance{u}); err == nil {
 		t.Fatalf("an utterance whose timeline entry overflows the line limit once wrapped must be refused")
 	}
 
 	// Shrunk by the envelope's own overhead, the wrapped entry lands exactly
 	// at the line limit again: accepted.
 	u.Text = strings.Repeat("a", session.MaxJSONLLine-baseLen-overhead)
-	if err := checkEntriesFit([]timeline.Utterance{u}); err != nil {
+	if err := timeline.CheckTranscriptionSize(t.TempDir(), session.Manifest{}, []timeline.Utterance{u}); err != nil {
 		t.Fatalf("an utterance whose timeline entry fits the line limit must be accepted, got %v", err)
 	}
 }
@@ -767,6 +802,58 @@ func externalRecording(t *testing.T) string {
 	return path
 }
 
+func TestRunDiagnosesRecordingBeforeEngineSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		external, empty bool
+		want            string
+	}{
+		{"missing capture", false, false, "-audio FILE"},
+		{"missing external", true, false, "missing.m4a"},
+		{"empty capture", false, true, "is empty"},
+		{"empty external", true, true, "is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := session.SaveManifest(dir, session.Manifest{Session: "s", T0EpochMS: 1000}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", t.TempDir())
+			opts := Options{SessionDir: dir, Log: io.Discard}
+			original := filepath.Join(dir, session.AudioFile)
+			if tc.external {
+				opts.Audio = filepath.Join(dir, "missing.m4a")
+				original = opts.Audio
+			}
+			if tc.empty {
+				if err := os.WriteFile(original, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Run(opts); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "install") {
+				t.Fatalf("want a recording diagnostic before installation advice, got %v", err)
+			}
+		})
+	}
+}
+
+func TestEmptyConversionDoesNotReplaceSession(t *testing.T) {
+	fakeTools(t) // ffmpeg exits successfully without writing any output
+	dir, wav := seedSession(t, session.Manifest{Session: "s", T0EpochMS: 1000})
+	opts := Options{SessionDir: dir, Audio: externalRecording(t), OffsetSet: true, Log: io.Discard}
+	if _, err := Run(opts); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("want empty conversion refusal, got %v", err)
+	}
+	if b, err := os.ReadFile(wav); err != nil || string(b) != recordOriginAudio {
+		t.Errorf("original audio changed: %v", err)
+	}
+	for _, name := range []string{session.TranscriptFile, session.AudioOffsetFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("unexpected %s publication: %v", name, err)
+		}
+	}
+}
+
 // TestRunResolvesOffsetBeforeConverting is the destroyed-capture regression.
 // Pre-fix Run converted the external recording over the session's audio.wav
 // BEFORE resolving the offset, so every way resolution can fail — an unusable
@@ -919,14 +1006,8 @@ func TestRenameFailureRollsBackSidecar(t *testing.T) {
 	}
 }
 
-// TestRenameFailureKeepsUncapturablePriorSidecar pins the third rollback
-// state: a prior sidecar too large to capture (the bounded read refuses it —
-// a received session can ship anything at this name) must survive a failed
-// finalise as whatever this run wrote, never be removed. Removing a sidecar
-// the run did not create would relabel external audio as record-origin — the
-// silent shift the sidecar exists to prevent. The bound itself is the point:
-// the capture read stops at the cap instead of buffering an arbitrarily large
-// attacker-authored file.
+// A prior offset file too large to read into memory must survive a late
+// publication failure byte for byte.
 func TestRenameFailureKeepsUncapturablePriorSidecar(t *testing.T) {
 	fakeTools(t)
 	dir, wav := seedSession(t, session.Manifest{Session: "s", T0EpochMS: 1_700_000_000_000})
@@ -957,8 +1038,8 @@ func TestRenameFailureKeepsUncapturablePriorSidecar(t *testing.T) {
 	if err == nil {
 		t.Fatal("a failed finalise must fail the run")
 	}
-	if _, statErr := os.Stat(filepath.Join(dir, session.AudioOffsetFile)); statErr != nil {
-		t.Errorf("the sidecar was removed on rollback despite a pre-existing one the run could not capture: %v", statErr)
+	if got, err := os.ReadFile(filepath.Join(dir, session.AudioOffsetFile)); err != nil || string(got) != string(huge) {
+		t.Errorf("rollback changed an oversized sidecar: %d bytes, %v", len(got), err)
 	}
 }
 
@@ -1091,6 +1172,79 @@ func TestSameFileTreatedInPlace(t *testing.T) {
 	}
 }
 
+func TestRunReportsExactOffsetOnFirstUseAndReplay(t *testing.T) {
+	fakeTools(t)
+	stubConvert(t)
+	dir, _ := seedSession(t, session.Manifest{Session: "s", T0EpochMS: 1_700_000_000_000})
+	var log strings.Builder
+	opts := Options{SessionDir: dir, Audio: externalRecording(t), Engine: EngineWhisperX,
+		Offset: -0.00475, OffsetSet: true, Log: &log}
+	for _, want := range []string{
+		"offset: -0.00475s (from -offset flag)",
+		"offset: -0.00475s (persisted: audio.wav converted from an external recording (-0.00475s))",
+	} {
+		if _, err := Run(opts); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("missing %q in %q", want, log.String())
+		}
+		opts.Audio = ""
+		opts.OffsetSet = false
+		log.Reset()
+	}
+}
+
+func TestDerivedOffsetRetainsFractionalSeconds(t *testing.T) {
+	for _, tc := range []struct {
+		stamp              string
+		offset, start, end float64
+	}{
+		{"20.007000", 0.005, 1.01, 2.01},
+		{"20.007450", 0.00545, 1.01, 2.01},
+		{"21.237000", 1.235, 2.24, 3.24},
+	} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			fakeTools(t)
+			stubConvert(t)
+			dir, _ := seedSession(t, session.Manifest{Session: "s", T0EpochMS: 1_700_000_000_002})
+			script := "#!/bin/sh\n" + `printf '%s' '{"format":{"tags":{"creation_time":"2023-11-14T22:13:` + tc.stamp + `Z"}}}'`
+			if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "ffprobe"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{SessionDir: dir, Audio: externalRecording(t), Engine: EngineWhisperX, Log: io.Discard}
+			if _, err := Run(opts); err != nil {
+				t.Fatal(err)
+			}
+			if got, _, ok, err := readOffsetSidecar(dir); err != nil || !ok || got != tc.offset {
+				t.Errorf("saved offset = %v, %v, %v, want %v", got, ok, err, tc.offset)
+			}
+			got, err := session.ReadJSONL[timeline.Utterance](filepath.Join(dir, session.TranscriptFile))
+			if err != nil || len(got) != 1 || got[0].T0 != tc.start || got[0].T1 != tc.end {
+				t.Errorf("shifted segment = %v, %v, want %v to %v", got, err, tc.start, tc.end)
+			}
+		})
+	}
+}
+
+func TestMapSegmentsRoundsDecimalTies(t *testing.T) {
+	for _, tc := range []struct {
+		start, offset, want float64
+	}{
+		{1.005, 0, 1.01},
+		{1, 0.005, 1.01},
+		{1, -2.005, -1.01},
+		{1.0049999, 0, 1},
+	} {
+		seg := segment{start: tc.start, end: tc.start, text: "Save", words: []timeline.Word{{W: "Save", T: tc.start}}}
+		got, err := mapSegments([]segment{seg}, tc.offset)
+		if err != nil || len(got) != 1 || len(got[0].Words) != 1 ||
+			got[0].T0 != tc.want || got[0].T1 != tc.want || got[0].Words[0].T != tc.want {
+			t.Errorf("%v plus %v: %v, %v; want segment and word at %v", tc.start, tc.offset, got, err, tc.want)
+		}
+	}
+}
+
 func TestParseCreationTime(t *testing.T) {
 	for _, ok := range []string{"2026-07-17T15:30:00.000000Z", "2026-07-17T15:30:00Z", "2026-07-17T15:30:00.5"} {
 		if _, parsed := parseCreationTime(ok); !parsed {
@@ -1125,10 +1279,24 @@ func TestResolveCompute(t *testing.T) {
 		{"explicit both", "cuda", "int8_float16", "linux", false, "cuda", "int8_float16"},
 	}
 	for _, c := range cases {
-		device, compute := resolveCompute(c.devicePref, c.computePref, c.goos, c.hasCUDA)
+		device, compute := resolveCompute(c.devicePref, c.computePref, c.goos, func() bool { return c.hasCUDA })
 		if device != c.wantDevice || compute != c.wantCompute {
 			t.Errorf("%s: got %s/%s, want %s/%s", c.name, device, compute, c.wantDevice, c.wantCompute)
 		}
+	}
+}
+
+func TestMissingTranscriptionToolsExplainSetup(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, engine := range []string{EngineAuto, EngineWhisperCpp} {
+		_, _, err := detectEngine(engine)
+		if err == nil || !strings.Contains(err.Error(), whisperCppBinary) || !strings.Contains(err.Error(), "Homebrew") || !strings.Contains(err.Error(), "brew install whisper.cpp") {
+			t.Errorf("expected to name the required executable and label the Homebrew command for %s, got %v", engine, err)
+		}
+	}
+	err := convertAudio(externalRecording(t), filepath.Join(t.TempDir(), session.AudioFile))
+	if err == nil || !strings.Contains(err.Error(), "ffmpeg") || !strings.Contains(err.Error(), "installer") || !strings.Contains(err.Error(), "local") || !strings.Contains(err.Error(), "if offered") {
+		t.Fatalf("expected a setup option without Homebrew, got %v", err)
 	}
 }
 
@@ -1155,7 +1323,7 @@ func TestConvertAudioIntegration(t *testing.T) {
 	}
 
 	out := filepath.Join(dir, session.AudioFile)
-	if err := convertAudio(in, out, nil); err != nil {
+	if err := convertAudio(in, out); err != nil {
 		t.Fatalf("convertAudio: %v", err)
 	}
 	fi, err := os.Stat(out)
@@ -1168,8 +1336,91 @@ func TestConvertAudioIntegration(t *testing.T) {
 		t.Fatalf("conversion left temp files behind: %v", temps)
 	}
 
-	if err := convertAudio(filepath.Join(dir, "voice.mp3"), out, nil); err == nil {
+	if err := convertAudio(filepath.Join(dir, "voice.mp3"), out); err == nil {
 		t.Fatal("unsupported extension must error")
+	}
+
+	// Use the actual converter with a stand-in engine. The stand-in
+	// returns plausible words even for partial or empty recordings.
+	fakeTools(t)
+	t.Setenv("TEST_FFMPEG", ffmpeg)
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "ffmpeg"), []byte("#!/bin/sh\nexec \"$TEST_FFMPEG\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("relative paths", func(t *testing.T) {
+		old, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(dir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chdir(old); err != nil {
+				t.Fatal(err)
+			}
+		})
+		const probe = `#!/bin/sh
+for file; do :; done
+case "$file" in -*|[0-9]*:*) exit 1 ;; esac
+: < "$file"
+printf '{"format":{"tags":{"creation_time":"1970-01-01T00:00:02Z"}}}'
+`
+		if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "ffprobe"), []byte(probe), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// An engine can itself use FFmpeg to read the staged WAV.
+		const load = `#!/bin/sh
+for last; do :; done
+"$TEST_FFMPEG" -v error -i "$1" -c copy "$last/load.wav" || exit 1
+printf '%s' '{"segments":[{"start":1,"end":2,"text":"Save"}]}' > "$last/audio.json"
+`
+		if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "whisperx"), []byte(load), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ src, dest string }{
+			{"-start.wav", "morning"}, {"10:30.wav", "study"}, {"voice.wav", "11:30"}, {"voice.wav", "-later"},
+		} {
+			if tc.src != "voice.wav" {
+				if err := os.Link(in, tc.src); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(tc.dest, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := session.SaveManifest(tc.dest, session.Manifest{Session: "s", T0EpochMS: 1250}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Run(Options{SessionDir: tc.dest, Audio: tc.src, Engine: EngineWhisperX, Log: io.Discard}); err != nil {
+				t.Errorf("%s into %s: %v", tc.src, tc.dest, err)
+			} else if off, err := AudioOffset(tc.dest); err != nil || off != 0.75 {
+				t.Errorf("%s into %s: offset %g, want 0.75 (%v)", tc.src, tc.dest, off, err)
+			}
+		}
+	})
+
+	// Even a recognizer that returns plausible words for any input must
+	// not cause a partial recording or a header alone to replace audio.
+	empty := filepath.Join(dir, "empty.wav")
+	gen = exec.Command(ffmpeg, "-y", "-i", in, "-t", "0", empty)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg empty fixture: %v\n%s", err, out)
+	}
+	if err := os.Truncate(in, 8192); err != nil { // playable prefix of a longer data chunk
+		t.Fatal(err)
+	}
+	for _, recording := range []string{in, empty} {
+		t.Run(filepath.Base(recording), func(t *testing.T) {
+			d, wav := seedSession(t, session.Manifest{Session: "s"})
+			_, err := Run(Options{SessionDir: d, Audio: recording, Engine: EngineWhisperX, OffsetSet: true, Log: io.Discard})
+			if err == nil || !strings.Contains(err.Error(), "ffmpeg") {
+				t.Errorf("wanted conversion error for incomplete WAV, got %v", err)
+			}
+			if b, err := os.ReadFile(wav); err != nil || string(b) != recordOriginAudio {
+				t.Errorf("incomplete recording replaced the session audio: %v", err)
+			}
+		})
 	}
 
 	// A conversion where ffmpeg itself fails — a corrupt recording wearing a .wav
@@ -1182,7 +1433,7 @@ func TestConvertAudioIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	failOut := filepath.Join(failDir, session.AudioFile)
-	if err := convertAudio(corrupt, failOut, nil); err == nil {
+	if err := convertAudio(corrupt, failOut); err == nil {
 		t.Fatal("a corrupt input must fail the conversion")
 	}
 	if _, statErr := os.Stat(failOut); !os.IsNotExist(statErr) {
@@ -1208,7 +1459,7 @@ func TestAtomicConvertHonoursUmask(t *testing.T) {
 	out := filepath.Join(dir, session.AudioFile)
 	if err := atomicConvert(out, func(tmpPath string) error {
 		return os.WriteFile(tmpPath, []byte("RIFF....complete"), 0o644)
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("atomicConvert: %v", err)
 	}
 	fi, err := os.Stat(out)
@@ -1253,7 +1504,7 @@ func TestConvertAudioRoutesThroughTemp(t *testing.T) {
 		return errors.New("ffmpeg: killed by signal")
 	}
 
-	if err := convertAudio(in, out, nil); err == nil {
+	if err := convertAudio(in, out); err == nil {
 		t.Fatal("convertAudio must surface the conversion failure")
 	}
 	if producedAt == "" {
@@ -1288,7 +1539,7 @@ func TestAtomicConvertLeavesNoPartialOnFailure(t *testing.T) {
 			t.Fatalf("seed partial temp: %v", werr)
 		}
 		return errors.New("ffmpeg: killed by signal")
-	}, nil)
+	})
 	if err == nil {
 		t.Fatal("atomicConvert must surface the producer's error")
 	}
@@ -1304,7 +1555,7 @@ func TestAtomicConvertLeavesNoPartialOnFailure(t *testing.T) {
 	// A succeeding producer renames its temp into place and leaves no temp.
 	if err := atomicConvert(out, func(tmpPath string) error {
 		return os.WriteFile(tmpPath, []byte("RIFF....complete"), 0o644)
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("atomicConvert on success: %v", err)
 	}
 	if b, rerr := os.ReadFile(out); rerr != nil || string(b) != "RIFF....complete" {
@@ -1336,7 +1587,7 @@ func TestAtomicConvertPreservesExistingMode(t *testing.T) {
 
 	if err := atomicConvert(out, func(tmpPath string) error {
 		return os.WriteFile(tmpPath, []byte("RIFF....replacement"), 0o644)
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("atomicConvert: %v", err)
 	}
 	fi, err := os.Stat(out)
@@ -1354,7 +1605,7 @@ func TestAtomicConvertPreservesExistingMode(t *testing.T) {
 	}
 	if err := atomicConvert(out, func(tmpPath string) error {
 		return os.WriteFile(tmpPath, []byte("RIFF....replacement again"), 0o644)
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("atomicConvert: %v", err)
 	}
 	fi, err = os.Stat(out)
@@ -1401,7 +1652,7 @@ func TestConvertAudioRefusesSymlinkOutput(t *testing.T) {
 	// The guard must fire specifically on the symlink, before the ffmpeg PATH
 	// lookup — otherwise (with ffmpeg present) the victim would be overwritten,
 	// and on a machine without ffmpeg the error would merely be "not found".
-	err := convertAudio(in, out, nil)
+	err := convertAudio(in, out)
 	if err == nil || !strings.Contains(err.Error(), "is a symlink") {
 		t.Fatalf("want symlink refusal, got %v", err)
 	}
@@ -1429,7 +1680,7 @@ func TestConvertAudioRefusesFIFOOutput(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- convertAudio(in, out, nil) }()
+	go func() { done <- convertAudio(in, out) }()
 
 	select {
 	case err := <-done:
@@ -1454,7 +1705,7 @@ func TestConvertAudioRefusesFIFOInput(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- convertAudio(in, filepath.Join(dir, session.AudioFile), nil) }()
+	go func() { done <- convertAudio(in, filepath.Join(dir, session.AudioFile)) }()
 
 	select {
 	case err := <-done:
@@ -1475,7 +1726,7 @@ func TestConvertAudioRefusesFIFOInput(t *testing.T) {
 	}
 	// A symlinked recording is legitimate, so it must get past the input guard
 	// and fail (if at all) only later, on the ffmpeg lookup or the conversion.
-	if err := convertAudio(link, filepath.Join(dir, session.AudioFile), nil); err != nil &&
+	if err := convertAudio(link, filepath.Join(dir, session.AudioFile)); err != nil &&
 		strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("symlink to a regular recording must be accepted, got %v", err)
 	}
@@ -1625,6 +1876,116 @@ func TestResolveModelAcceptsRegularFile(t *testing.T) {
 	}
 }
 
+// writeModelHeader writes the start of a ggml file: the magic number, then the
+// vocabulary size that tells English-only and multilingual models apart.
+func writeModelHeader(t *testing.T, path string, vocab uint32) {
+	t.Helper()
+	data := binary.LittleEndian.AppendUint32(nil, 0x67676d6c)
+	data = binary.LittleEndian.AppendUint32(data, vocab)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// whisper-cli switches an English-only model to English with a warning and
+// exit 0, so an unchecked request for French saves an English transcript.
+func TestEnglishOnlyModelRefusesAnotherLanguage(t *testing.T) {
+	dir := t.TempDir()
+	// The names mislead on purpose. The file itself has to decide.
+	english, multilingual := filepath.Join(dir, "renamed.bin"), filepath.Join(dir, "voice.en.bin")
+	writeModelHeader(t, english, 51864)
+	writeModelHeader(t, multilingual, 51865)
+	other := filepath.Join(dir, "other.bin")
+	if err := os.WriteFile(other, []byte("ggml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		engine, model, language string
+		refused                 bool
+	}{
+		{EngineWhisperCpp, english, "fr", true},
+		{EngineWhisperCpp, english, "auto", true},
+		{EngineWhisperCpp, english, "en", false},
+		{EngineWhisperCpp, english, "English", false},
+		{EngineWhisperCpp, multilingual, "fr", false},
+		{EngineWhisperCpp, other, "fr", false},
+		{EngineWhisperX, "tiny.en", "fr", true},
+		{EngineWhisperX, "tiny.en", "en", false},
+		{EngineWhisperX, "large-v3-turbo", "fr", false},
+	} {
+		err := checkLanguage(tc.engine, tc.model, tc.language)
+		if errors.Is(err, ErrEnglishOnly) != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%s %s %s: %v", tc.engine, filepath.Base(tc.model), tc.language, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "-language en")) {
+			t.Errorf("the message should offer a way on without a local path: %v", err)
+		}
+	}
+}
+
+func TestLanguageMismatchStopsBeforeConversion(t *testing.T) {
+	for _, engine := range []string{EngineWhisperCpp, EngineWhisperX} {
+		t.Run(engine, func(t *testing.T) {
+			fakeTools(t)
+			converted := stubConvert(t)
+			dir, _ := seedSession(t, session.Manifest{Session: "s"})
+			model := "tiny.en"
+			if engine == EngineWhisperCpp {
+				model = filepath.Join(t.TempDir(), "ggml-tiny.en.bin")
+				writeModelHeader(t, model, 51864)
+			}
+			_, err := Run(Options{SessionDir: dir, Audio: externalRecording(t), Engine: engine, Model: model, Language: "fr", Log: io.Discard})
+			if !errors.Is(err, ErrEnglishOnly) {
+				t.Fatalf("want a language refusal, got %v", err)
+			}
+			if *converted {
+				t.Error("converted the recording before refusing")
+			}
+			if _, err := os.Lstat(filepath.Join(dir, session.TranscriptFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("wrote a transcript: %v", err)
+			}
+		})
+	}
+}
+
+func TestResolveModelDiagnosesLocalFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, model := range []string{"missing/voice model.bin", "missing/model", "ggml-missing.bin"} {
+		_, err := resolveModel(model)
+		if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), model) || strings.Contains(err.Error(), "curl ") {
+			t.Errorf("missing local file should name the path without a guessed download: %v", err)
+		}
+	}
+}
+
+func TestResolveModelIgnoresEmptyDownload(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cache := filepath.Join(home, ".cache", "whisper.cpp")
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cache, "ggml-tiny.bin")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{path, "tiny"} {
+		if got, err := resolveModel(model); err == nil || !strings.Contains(err.Error(), "is empty") || !strings.Contains(err.Error(), path) {
+			t.Errorf("empty download resolved to %q, %v", got, err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(home, "models"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(home, "models", filepath.Base(path))
+	if err := os.WriteFile(other, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveModel("tiny"); err != nil || got != other {
+		t.Fatalf("a valid fallback should win over a partial download, got %q, %v", got, err)
+	}
+}
+
 // TestResolveModelGuidanceFailsClosedOnHTTPError pins resolveModel's printed
 // download recipe to curl's fail-closed flag. Without -f/--fail, curl treats
 // an HTTP error response (e.g. a moved or withdrawn Hugging Face asset) as a
@@ -1642,6 +2003,72 @@ func TestResolveModelGuidanceFailsClosedOnHTTPError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "curl -fL --create-dirs") {
 		t.Fatalf("resolveModel guidance must use curl -fL (fail-closed on HTTP errors), got: %v", err)
+	}
+}
+
+func TestModelCommandsUseOnlySimpleNames(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, name := range []string{"two words", "model$VAR", "model;value", "model'quote", "model\nsecond"} {
+		if _, err := resolveModel(name); err == nil || strings.Contains(err.Error(), "curl ") ||
+			strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "-model") {
+			t.Errorf("unsafe model name %q received a command or lacked file guidance", name)
+		}
+	}
+}
+
+// Run the printed instructions with an offline transfer and verifier.
+func TestModelGuidanceStagesBeforePublication(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, err := resolveModel("large-v3-turbo")
+	if err == nil {
+		t.Fatal("expected a download hint")
+	}
+	_, recipe, ok := strings.Cut(err.Error(), "\n")
+	if !ok {
+		t.Fatal("missing model command")
+	}
+	recipe, _, _ = strings.Cut(recipe, "\nor pass")
+	const stubs = `
+curl() {
+  echo called >> "$HOME/calls"
+  while [ "$1" != "-o" ]; do shift; done
+  printf model > "$2" && test "$CASE" != interrupted
+}
+shasum() {
+  read -r sum file && test -f "$file" && test "$sum" = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69" && test "$CASE" != mismatch
+}
+sha256sum() { exit 1; }
+`
+	for _, scenario := range []string{"interrupted", "mismatch", "occupied", "success"} {
+		t.Run(scenario, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "Alice's home")
+			dir := filepath.Join(home, ".cache", "whisper.cpp")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			model := filepath.Join(dir, "ggml-large-v3-turbo.bin")
+			if scenario == "occupied" {
+				if err := os.WriteFile(model, []byte("existing"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("sh", "-c", stubs+recipe)
+			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "CASE=" + scenario}
+			if _, err := cmd.CombinedOutput(); (err == nil) != (scenario == "success") {
+				t.Errorf("unexpected command result: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(home, "calls")); (err == nil) != (scenario != "occupied") {
+				t.Error("unexpected transfer count")
+			}
+			want := map[string]string{"occupied": "existing", "success": "model"}[scenario]
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) > 1 || (len(files) == 0) != (want == "") {
+				t.Error("temporary or partial file left behind")
+			}
+			if got, _ := os.ReadFile(model); string(got) != want {
+				t.Errorf("unexpected model contents: %q", got)
+			}
+		})
 	}
 }
 

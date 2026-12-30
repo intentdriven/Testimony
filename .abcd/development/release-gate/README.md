@@ -1,11 +1,10 @@
 # Release gate — the pre-tag procedure
 
-This repo cuts releases the changelog-driven way (adr-37): rolling the
-accumulated `## [Unreleased]` section into a dated `## [X.Y.Z] - <date>` heading,
-in an ordinary reviewed PR, **is** the release decision. On merge to
-`main`, `auto-release.yml` reads the newest dated heading, tags
-exactly that commit, and calls `release.yml` to verify and publish. Nothing else
-declares a release; an ordinary push with no new dated heading is a no-op.
+The release PR rolls the accumulated `## [Unreleased]` section into a dated
+`## [X.Y.Z] - <date>` heading and sets `VERSION="vX.Y.Z"` in `install.sh`.
+On merge to `main`, `auto-release.yml` checks that the installer pin matches
+the new version before creating the tag. It calls `release.yml` with that
+same commit. A push with no new release leaves the existing tag alone.
 
 The whole path runs on the built-in `GITHUB_TOKEN` — no personal access token,
 no standing secret. Tags are immutable; a publish is idempotent and self-healing
@@ -26,11 +25,14 @@ that otherwise surfaces only at the first real release.
 The `release.yml` `verify` job runs these, in order, on the released commit.
 `release.yml` is authoritative; this list is the human-readable mirror.
 
-1. Format (gofmt)
-2. Build
-3. Vet
-4. Test
-5. Test (race)
+1. Check the installer version against the release tag (except during rehearsal).
+2. Check installer syntax and run its offline tests.
+3. Format (gofmt), build, vet, test and test with the race detector.
+
+The publish job builds four versioned archives and checksums, then tests
+installation from the native archive. For a public release it also attests
+the assets. It checks the published downloads against the manifest and
+verifies the public installation path.
 
 ## Semantic gates (host-run, before the tag)
 
@@ -48,7 +50,6 @@ conventions do not collide.
 
 ## Procedure
 
-1. Land all work; open the release the normal way (branch → PR → merge). The
-   `verify` job gates the merge.
+1. Open a PR with the changelog heading and matching installer version. Merge it after the required checks pass.
 2. `auto-release.yml` tags `vX.Y.Z` on the merged commit and publishes, gated on
-   the deterministic `verify` job alone.
+   `verify` and the packaging checks.

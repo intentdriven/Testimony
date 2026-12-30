@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 const samplePath = "../../examples/sample-session"
@@ -118,7 +118,7 @@ func TestRenderRefusesWithNoAcceptedDrafts(t *testing.T) {
 	if !errors.Is(err, ErrNoAcceptedDrafts) {
 		t.Fatalf("got %v, want ErrNoAcceptedDrafts", err)
 	}
-	want := "no accepted test drafts to render (3 drafts: 0 accepted, 0 edited, 2 proposed, 1 rejected); accept one with `testimony review -session " + dir + " -kind tests` first"
+	want := "no accepted test drafts to render (3 drafts: 0 accepted, 0 edited, 2 proposed, 1 rejected); accept one with `testimony review tests -session " + session.ShellPath(dir) + "` first"
 	if err.Error() != want {
 		t.Fatalf("refusal message:\n got %q\nwant %q", err.Error(), want)
 	}
@@ -127,8 +127,8 @@ func TestRenderRefusesWithNoAcceptedDrafts(t *testing.T) {
 func TestRenderHintsIngestWhenTestsMissing(t *testing.T) {
 	dir := writeSession(t)
 	_, err := Render(dir)
-	if err == nil || !strings.Contains(err.Error(), "testimony draft-tests -ingest") {
-		t.Fatalf("got %v, want a draft-tests -ingest hint", err)
+	if err == nil || !strings.Contains(err.Error(), "testimony draft tests -ingest") {
+		t.Fatalf("got %v, want a draft tests -ingest hint", err)
 	}
 }
 

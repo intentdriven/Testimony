@@ -6,8 +6,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // testT0 is the anchor every hermetic case in this package uses. It matches the
@@ -121,6 +121,12 @@ func TestCoalescerBoundaries(t *testing.T) {
 			wantTimes: []int64{1000},
 		},
 		{
+			name:      "a gap one microsecond below the boundary does not round up",
+			events:    []castEvent{out(1, "$ "), out(1.249999, "ls\n")},
+			wantText:  []string{"$ ls\n"},
+			wantTimes: []int64{1000},
+		},
+		{
 			// A record states one time, so the span cap bounds how stale that
 			// instant can be.
 			name: "the one-second span cap closes a long burst",
@@ -136,6 +142,15 @@ func TestCoalescerBoundaries(t *testing.T) {
 			events: []castEvent{
 				out(0.000, "a"), out(0.200, "b"), out(0.400, "c"),
 				out(0.600, "d"), out(0.800, "e"), out(0.999, "f"),
+			},
+			wantText:  []string{"abcdef"},
+			wantTimes: []int64{0},
+		},
+		{
+			name: "a span one microsecond below the boundary does not round up",
+			events: []castEvent{
+				out(0, "a"), out(0.2, "b"), out(0.4, "c"),
+				out(0.6, "d"), out(0.8, "e"), out(0.999999, "f"),
 			},
 			wantText:  []string{"abcdef"},
 			wantTimes: []int64{0},
@@ -205,12 +220,78 @@ func TestCoalescerDropsRecordsThatRenderEmpty(t *testing.T) {
 	}
 }
 
+func TestCoalescerPreservesTerminalFormatting(t *testing.T) {
+	const color = "\x1b[31m\x1b[0m\r\n"
+	const cursor = "\u009b2K\t\r\n"
+	const colored = "\x1b[32mOK\x1b[0m\r\n"
+	c := run(t, 0, out(0, color), out(0.5, cursor), out(1, colored), out(1.5, "`\n"))
+	if got := texts(c.records); c.dropped != 0 || !equalStrings(got, []string{color, cursor, colored, "`\n"}) {
+		t.Errorf("terminal control sequences belong in captured evidence: %q, dropped %d", got, c.dropped)
+	}
+}
+
+func TestCoalescerPreservesTerminalFormattingAcrossSplits(t *testing.T) {
+	// Force a tiny line budget to exercise both ends of a split without
+	// allocating a full-size event for each case.
+	for _, data := range []string{
+		"123456789012\x1b[0m", "123456789012\n", "123456789012    ",
+		"            ok\n", "123456789012            next",
+	} {
+		c := &coalescer{t0: testT0, budget: 12}
+		if err := c.add(out(0, data)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.flush(); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(texts(c.records), ""); got != data {
+			t.Errorf("split lost output: got %q, want %q", got, data)
+		}
+		if err := c.add(out(1, "\r\n")); err != nil || c.dropped != 1 {
+			t.Errorf("follow-up blank line: dropped %d, error %v", c.dropped, err)
+		}
+	}
+}
+
+func TestCoalescerDropsEntirelyBlankSplitLines(t *testing.T) {
+	c := &coalescer{t0: testT0, budget: 12}
+	for _, text := range []string{"Before\n", strings.Repeat(" ", 25) + "\n", "After\n", strings.Repeat(" ", 13)} {
+		if err := c.add(out(0, text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.flush(); err != nil {
+		t.Fatal(err)
+	}
+	plain := run(t, 0, out(0, "Before\nAfter\n"))
+	if !equalStrings(texts(c.records), texts(plain.records)) || c.entryBytes != plain.entryBytes || c.dropped != 2 {
+		t.Fatalf("blank fragments survived: %d records, %d bytes, %d drops", len(c.records), c.entryBytes, c.dropped)
+	}
+}
+
+func TestBlankPrefixAtFileLimit(t *testing.T) {
+	for _, end := range []string{"\n", "ok\n"} {
+		c := &coalescer{t0: testT0, entryBytes: session.MaxJSONLBytes, budget: 12}
+		err := c.add(out(0, strings.Repeat(" ", 42)+end))
+		if err == nil {
+			err = c.checkSize()
+		}
+		if end == "\n" {
+			if err != nil || c.entryBytes != session.MaxJSONLBytes || len(c.records) != 0 {
+				t.Errorf("blank line changed the file budget: %v", err)
+			}
+		} else if err == nil {
+			t.Error("ignored the prefix of a nonblank line at the file limit")
+		}
+	}
+}
+
 func TestCoalescerAppliesTheOffset(t *testing.T) {
 	c := run(t, -30000, out(0.000, "early\n"))
 	if len(c.records) != 1 {
 		t.Fatalf("got %d records, want 1", len(c.records))
 	}
-	// t stays a positive epoch-millisecond value, so CheckInteraction's
+	// t stays a positive epoch-millisecond value, so the merge validator's
 	// positivity rule is met while the merged session-relative time goes
 	// negative.
 	if want := int64(testT0 - 30000); c.records[0].T != want {
@@ -327,7 +408,7 @@ func TestCoalescerRefusesRecordOverTheLineLimit(t *testing.T) {
 	text := strings.Repeat("x", session.MaxJSONLLine)
 	c.text.WriteString(text)
 	c.enc = len(text)
-	err := c.close()
+	err := c.close(false)
 	if err == nil {
 		t.Fatal("want a refusal, got nil")
 	}

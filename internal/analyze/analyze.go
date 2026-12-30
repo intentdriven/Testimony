@@ -12,18 +12,21 @@
 package analyze
 
 import (
-	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/REPPL/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/session"
 )
 
 // RubricVersion pins the coding scheme so answers are comparable across
@@ -144,7 +147,7 @@ func IsFindingID(s string) bool { return findingIDRe.MatchString(s) }
 // construction: with model held to MaxModelLength runes and backend confined to
 // the closed set, the encoded record cannot approach session.MaxJSONLLine, so
 // the write path needs no per-line size rule for it (only the file total, which
-// oversizedFindings counts it into).
+// encodeFindings counts it into).
 //
 // at is a parameter rather than time.Now() inside this package — the
 // review.Options.Today precedent — so ingest stays deterministic and its golden
@@ -238,6 +241,11 @@ func (p Provenance) Valid() error {
 // written before the record existed, or one assembled by hand — which every
 // caller renders as "not recorded" rather than treating as a failure.
 func Load(dir string) (*Provenance, []Finding, []Verdict, error) {
+	return LoadContext(context.Background(), dir)
+}
+
+// LoadContext lets an abandoned session or export stop between review records.
+func LoadContext(ctx context.Context, dir string) (*Provenance, []Finding, []Verdict, error) {
 	path := filepath.Join(dir, session.FindingsFile)
 	// Route through the read-side no-follow guard, not plain os.Open: findings.jsonl
 	// in an exchanged (attacker-authored) session may be a symlink or a FIFO, and a
@@ -248,7 +256,36 @@ func Load(dir string) (*Provenance, []Finding, []Verdict, error) {
 		return nil, nil, nil, err
 	}
 	defer f.Close()
-	return ParseRecords(f, path)
+	return parseRecords(ctx, f, path, nil, "")
+}
+
+// LoadFindings reads the records required by review, drafting, and mapping.
+// Only these commands need a recovery hint. Report treats absence separately.
+func LoadFindings(dir string) ([]Finding, []Verdict, error) {
+	_, findings, verdicts, err := Load(dir)
+	return findings, verdicts, findingsReadError(dir, err)
+}
+
+// OpenFindingsForIngest keeps the validated file open for the final check
+// in CommitRecords. The caller closes the source on every return path.
+func OpenFindingsForIngest(dir string) (*session.RecordSource, []Finding, []Verdict, error) {
+	source, err := session.OpenRecordSource(filepath.Join(dir, session.FindingsFile))
+	if err != nil {
+		return nil, nil, nil, findingsReadError(dir, err)
+	}
+	_, findings, verdicts, err := ParseRecords(source, source.Name())
+	if err != nil {
+		source.Close()
+		return nil, nil, nil, err
+	}
+	return source, findings, verdicts, nil
+}
+
+func findingsReadError(dir string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("no %s (run `testimony analyze -ingest FILE -session %s` first)", session.FindingsFile, session.ShellPath(dir))
+	}
+	return err
 }
 
 // ParseRecords splits a findings.jsonl stream into the provenance record,
@@ -256,8 +293,8 @@ func Load(dir string) (*Provenance, []Finding, []Verdict, error) {
 // blank lines are skipped, a verdict carrying an out-of-enum value is ignored
 // rather than applied, and so is a provenance record whose backend is outside
 // the closed set. name labels errors. Load is ParseRecords over the on-disk file
-// opened through the no-follow guard; review.AppendVerdict reuses it to re-read
-// the current findings through its own already-locked descriptor, so the
+// opened through the no-follow guard. review.AppendVerdict uses the same parser
+// to read the current targets through its own already-locked descriptor, so the
 // re-check and the append observe the same file under one lock.
 //
 // This stays a reader, not a validator, exactly as it is for finding fields: a
@@ -266,6 +303,31 @@ func Load(dir string) (*Provenance, []Finding, []Verdict, error) {
 // are not checked here. backend is the one exception, filtered below, because it
 // is the field that *is* the claim.
 func ParseRecords(r io.Reader, name string) (*Provenance, []Finding, []Verdict, error) {
+	return parseRecords(context.Background(), r, name, nil, "")
+}
+
+// ParseTargets checks the entire stream like ParseRecords, retaining only
+// findings needed to verify a verdict under the append lock.
+func ParseTargets(r io.Reader, name string, ids ...string) ([]Finding, error) {
+	return parseTargets(r, name, "", ids...)
+}
+
+// ParsePendingTargets also checks that the finding being judged still has no
+// verdict. A duplicate's canonical target may have its own verdict.
+func ParsePendingTargets(r io.Reader, name, id, of string) ([]Finding, error) {
+	return parseTargets(r, name, id, id, of)
+}
+
+func parseTargets(r io.Reader, name, pending string, ids ...string) ([]Finding, error) {
+	targets := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		targets[session.SafeText(id)] = true
+	}
+	_, findings, _, err := parseRecords(context.Background(), r, name, targets, pending)
+	return findings, err
+}
+
+func parseRecords(ctx context.Context, r io.Reader, name string, targets map[string]bool, pending string) (*Provenance, []Finding, []Verdict, error) {
 	var provenance *Provenance
 	provenanceLine := 0
 	var findings []Finding
@@ -284,38 +346,51 @@ func ParseRecords(r io.Reader, name string) (*Provenance, []Finding, []Verdict, 
 	// SafeText, so two raw ids differing only in invisible characters are otherwise
 	// indistinguishable on the page.
 	seenID := map[string]bool{}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), session.MaxJSONLLine)
+	sc := session.NewLineScanner(r, session.MaxJSONLLine, session.MaxJSONLBytes)
+	// Decode each proposal and decision once. The pointer shadows the
+	// required field so its absence remains distinguishable from zero.
+	type record struct {
+		Finding
+		Verdict
+		T *float64 `json:"t"`
+	}
+	type header = struct {
+		Kind string   `json:"kind"`
+		T    *float64 `json:"t"`
+	}
+	var probe record
+	selectFields := func(h header) any {
+		probe.T = h.T
+		if h.Kind == "verdict" {
+			return &probe.Verdict
+		}
+		if h.Kind == "provenance" {
+			probe.Kind = h.Kind
+			return nil
+		}
+		if h.T == nil {
+			return nil
+		}
+		return &probe.Finding
+	}
 	line := 0
-	var total int64
-	for sc.Scan() {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		if !sc.Scan() {
+			break
+		}
 		line++
 		raw := sc.Bytes()
-		// A per-line cap alone leaves the file's total size unbounded: a
-		// hand-edited or exchanged findings.jsonl built from many small,
-		// individually-legal lines would otherwise drive this loop's per-line
-		// allocation (findings and verdicts both accumulate into slices) well
-		// past the bytes on disk, mirroring the amplification session.ReadJSONL
-		// guards against for its own callers.
-		total += int64(len(raw)) + 1
-		if total > session.MaxJSONLBytes {
-			return nil, nil, nil, fmt.Errorf("%s: exceeds %d bytes across %d lines; refusing to read", name, session.MaxJSONLBytes, line)
-		}
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-		var probe struct {
-			Kind string   `json:"kind"`
-			T    *float64 `json:"t"`
-		}
-		if err := json.Unmarshal(raw, &probe); err != nil {
+		if err := session.DecodeReviewRecord(raw, &probe, selectFields); err != nil {
 			return nil, nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
 		}
 		if probe.Kind == "verdict" {
-			var v Verdict
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return nil, nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
-			}
+			v := probe.Verdict
 			// The verdict enum is closed (confirmed|rejected|duplicate). A verdict
 			// carrying any other value — a typo, an empty string, or a foreign
 			// value from a shared/hand-edited session — is not representable, so it
@@ -326,7 +401,12 @@ func ParseRecords(r io.Reader, name string) (*Provenance, []Finding, []Verdict, 
 			if !verdictSet[v.Verdict] {
 				continue
 			}
-			verdicts = append(verdicts, v)
+			if err := session.CheckPending(name, pending, v.Finding); err != nil {
+				return nil, nil, nil, err
+			}
+			if targets == nil {
+				verdicts = append(verdicts, v)
+			}
 			continue
 		}
 		if probe.Kind == "provenance" {
@@ -368,10 +448,8 @@ func ParseRecords(r io.Reader, name string) (*Provenance, []Finding, []Verdict, 
 		if probe.T == nil {
 			return nil, nil, nil, fmt.Errorf("%s:%d: not a finding, verdict, or provenance record (missing t)", name, line)
 		}
-		var fnd Finding
-		if err := json.Unmarshal(raw, &fnd); err != nil {
-			return nil, nil, nil, fmt.Errorf("%s:%d: %w", name, line, err)
-		}
+		fnd := probe.Finding
+		fnd.T = *probe.T
 		id := session.SafeText(fnd.ID)
 		// An empty (or, per the TrimSpace check, whitespace-only) id is
 		// refused on its own terms, not folded into the duplicate check
@@ -393,12 +471,24 @@ func ParseRecords(r io.Reader, name string) (*Provenance, []Finding, []Verdict, 
 			return nil, nil, nil, fmt.Errorf("%s:%d: duplicate finding id %q; each finding must have a unique id", name, line, fnd.ID)
 		}
 		seenID[id] = true
-		findings = append(findings, fnd)
+		if targets == nil || targets[id] {
+			findings = append(findings, fnd)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, nil, nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return provenance, findings, verdicts, nil
+}
+
+// FindingsByID indexes a loaded session's findings for repeated lookups by
+// their displayed (SafeText) IDs. The values point into the supplied slice.
+func FindingsByID(findings []Finding) map[string]*Finding {
+	byID := make(map[string]*Finding, len(findings))
+	for i := range findings {
+		byID[session.SafeText(findings[i].ID)] = &findings[i]
+	}
+	return byID
 }
 
 // SameIdentity reports whether a and b are the same finding — equal in every
@@ -432,4 +522,51 @@ func EffectiveStatus(findings []Finding, verdicts []Verdict) map[string]Status {
 		m[v.Finding] = Status{Value: v.Verdict, Of: of, At: v.At}
 	}
 	return m
+}
+
+// ConfirmedFindings selects application findings in ID order for drafting
+// or mapping. Mapping also needs a selector or route. Return the same
+// verdicts for the request's dates or the empty queue's status counts.
+func ConfirmedFindings(findings []Finding, verdicts []Verdict, hasAnchor func(Finding) bool) ([]Finding, map[string]Status) {
+	status := EffectiveStatus(findings, verdicts)
+	confirmed := 0
+	for _, s := range status {
+		if s.Value == "confirmed" {
+			confirmed++
+		}
+	}
+	var selected []Finding
+	for _, f := range findings {
+		if status[f.ID].Value != "confirmed" || f.Mode == "B" || (hasAnchor != nil && !hasAnchor(f)) {
+			continue
+		}
+		if selected == nil {
+			selected = make([]Finding, 0, confirmed)
+		}
+		selected = append(selected, f)
+	}
+	if len(selected) > 1 {
+		sort.Slice(selected, func(i, j int) bool { return selected[i].ID < selected[j].ID })
+	}
+	return selected, status
+}
+
+// ConfirmationHint names the review command that can unblock drafting or
+// mapping. Interactive review skips decided findings. Neither command can
+// use a reference capture, and mapping additionally needs an anchor.
+func ConfirmationHint(dir string, findings []Finding, status map[string]Status, hasAnchor func(Finding) bool) string {
+	decided := false
+	for _, f := range findings {
+		if f.Mode == "B" || (hasAnchor != nil && !hasAnchor(f)) {
+			continue
+		}
+		if status[f.ID].Value == "unverified" {
+			return fmt.Sprintf("confirm one with `testimony review -session %s` first", session.ShellPath(dir))
+		}
+		decided = true
+	}
+	if decided {
+		return fmt.Sprintf("to correct a mistaken verdict, use `testimony review -session %s -finding F-NNN -verdict confirmed`", session.ShellPath(dir))
+	}
+	return ""
 }

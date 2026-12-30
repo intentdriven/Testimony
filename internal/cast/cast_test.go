@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/REPPL/Testimony/internal/report"
-	"github.com/REPPL/Testimony/internal/session"
-	"github.com/REPPL/Testimony/internal/timeline"
+	"github.com/intentdriven/Testimony/internal/report"
+	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 // The fixture pair describes one recording in both formats: the same header
@@ -175,7 +175,8 @@ func TestRunImportsFixture(t *testing.T) {
 	}
 	for _, want := range []string{
 		"offset: -2.00s (derived: cast header timestamp − manifest t0 (whole seconds, ±1s))",
-		"dropped 2 input (i) event(s): keystrokes are never imported",
+		"dropped 2 input (i) event(s) from the timeline.",
+		"The original input remains in terminal.cast and the complete ZIP.",
 		// Ordered by code — m, r, x — not by the formatted string, whose leading
 		// count would sort "10 resize" above "2 exit".
 		"dropped 3 other event(s): 1 marker (m), 1 resize (r), 1 exit (x)",
@@ -410,6 +411,15 @@ func TestRefusalsLeaveTheSessionUnchanged(t *testing.T) {
 			want: "holds no output events",
 		},
 		{
+			name: "output events without any text",
+			setup: func(t *testing.T) (string, Options) {
+				dir := newSession(t, testT0)
+				return dir, Options{SessionDir: dir, Cast: writeCast(t,
+					`{"version":3}`, `[0,"o",""]`, `[0,"i","x"]`, `[1,"o",""]`)}
+			},
+			want: "holds no importable output (2 empty output event(s))",
+		},
+		{
 			// Named apart from the no-output-events case above: this cast really is
 			// a terminal recording, it just displayed nothing legible.
 			name: "output events that all render empty",
@@ -538,6 +548,26 @@ func TestRefusesFIFOAsTheCastInput(t *testing.T) {
 	assertSessionUnchanged(t, dir, before)
 }
 
+func TestImportPrintsRecordedMilliseconds(t *testing.T) {
+	for _, tc := range []struct {
+		offset float64
+		ms     int64
+		want   string
+	}{
+		{0.004, 4, "+0.004s"},
+		{-0.5005, -501, "-0.501s"},
+	} {
+		dir := newSession(t, testT0)
+		_, log := mustRun(t, Options{
+			SessionDir: dir, Cast: fixture(t, fixtureV2), Offset: tc.offset, OffsetSet: true,
+		})
+		records := decodeRecords(t, filepath.Join(dir, session.InteractionsFile))
+		if records[0].T != testT0+tc.ms || !strings.Contains(log, "offset: "+tc.want+" (from -offset flag)") {
+			t.Errorf("offset %g gives %d ms but prints %q", tc.offset, records[0].T-testT0, log)
+		}
+	}
+}
+
 func TestOffsetProvenance(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -558,6 +588,11 @@ func TestOffsetProvenance(t *testing.T) {
 			name:   "explicit -offset rounds to the millisecond",
 			header: `{"version":2}`, offset: 1.23456, offsetSet: true, t0: testT0,
 			wantMS: 1235, wantProv: "from -offset flag",
+		},
+		{
+			name:   "half millisecond offset rounded away from zero",
+			header: `{"version":2}`, offset: -0.5005, offsetSet: true, t0: testT0,
+			wantMS: -501, wantProv: "from -offset flag",
 		},
 		{
 			name:   "derived from the header timestamp",
@@ -733,6 +768,84 @@ func TestCastArchivedVerbatim(t *testing.T) {
 	}
 }
 
+type onImportLog func()
+
+func (fn onImportLog) Write(p []byte) (int, error) {
+	fn()
+	return len(p), nil
+}
+
+func stagedArchive(t *testing.T, dir string) string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(dir, ".import-*", session.TerminalCastFile))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("want one staged archive, got %d: %v", len(matches), err)
+	}
+	return matches[0]
+}
+
+func TestArchiveUsesTheBytesScanned(t *testing.T) {
+	dir := newSession(t, testT0)
+	path := writeCast(t, `{"version":2}`, `[0,"o","original"]`)
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A recorder can append after the scan reaches EOF. The archive must
+	// still describe the import we just made, including on a later reimport.
+	afterScan := onImportLog(func() {
+		if err := os.WriteFile(path, append(want, []byte("[1,\"o\",\"later\"]\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := Run(Options{SessionDir: dir, Cast: path, Log: afterScan}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, session.TerminalCastFile))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("archive differs from scanned input: %q, %v", got, err)
+	}
+}
+
+func TestImportRestoresInteractionsIfArchivePublicationFails(t *testing.T) {
+	dir := newSession(t, testT0)
+	mustRun(t, Options{SessionDir: dir, Cast: fixture(t, fixtureV2)})
+	before := snapshot(t, dir)
+	// Simulate the staged archive going missing before the final rename.
+	removed := false
+	loseArchive := onImportLog(func() {
+		if !removed {
+			if err := os.Remove(stagedArchive(t, dir)); err != nil {
+				t.Fatal(err)
+			}
+			removed = true
+		}
+	})
+	path := writeCast(t, `{"version":2}`, `[0,"o","replacement"]`)
+	if _, err := Run(Options{SessionDir: dir, Cast: path, Log: loseArchive}); !removed || err == nil {
+		t.Fatalf("want failed archive publication, removed=%v, err=%v", removed, err)
+	}
+	assertSessionUnchanged(t, dir, before)
+}
+
+func TestReadOnlyArchiveKeepsPriorImport(t *testing.T) {
+	dir := newSession(t, testT0)
+	mustRun(t, Options{SessionDir: dir, Cast: fixture(t, fixtureV2)})
+	archive := filepath.Join(dir, session.TerminalCastFile)
+	if err := os.Chmod(archive, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	path := writeCast(t, `{"version":2}`, `[0,"o","different"]`)
+	_, err := Run(Options{SessionDir: dir, Cast: path, OffsetSet: true, Log: &bytes.Buffer{}})
+	if err == nil || !strings.Contains(err.Error(), session.TerminalCastFile) {
+		t.Errorf("want a refusal naming the read-only archive, got %v", err)
+	}
+	assertSessionUnchanged(t, dir, before)
+	// In-place reimport only reads the archive.
+	mustRun(t, Options{SessionDir: dir, Offset: 2, OffsetSet: true})
+}
+
 func TestArchivePreservesExistingMode(t *testing.T) {
 	dir := newSession(t, testT0)
 	archive := filepath.Join(dir, session.TerminalCastFile)
@@ -838,6 +951,22 @@ func TestInputEventsDropped(t *testing.T) {
 	}
 }
 
+func TestFailedImportDoesNotClaimKeystrokesWereArchived(t *testing.T) {
+	dir := newSession(t, testT0)
+	cast := writeCast(t, `{"version":2}`, `[0,"i","input-only"]`)
+	var log bytes.Buffer
+	_, err := Run(Options{SessionDir: dir, Cast: cast, Log: &log})
+	if err == nil || !strings.Contains(err.Error(), "holds no output events") {
+		t.Fatalf("expected input-only rejection: %v", err)
+	}
+	if !strings.Contains(log.String(), "1 input (i) event") || strings.Contains(log.String(), "remains in terminal.cast") {
+		t.Error("diagnostic must count input but must not claim it was archived")
+	}
+	if _, err := os.Stat(filepath.Join(dir, session.TerminalCastFile)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected archive after a failed import: %v", err)
+	}
+}
+
 // TestOversizedEventSplits is criterion 7 at the package boundary.
 func TestOversizedEventSplits(t *testing.T) {
 	dir := newSession(t, testT0)
@@ -879,15 +1008,15 @@ func TestOversizedEventSplits(t *testing.T) {
 	}
 }
 
-// TestImportedRecordsPassCheckInteraction runs every fixture's records through
+// TestImportedRecordsPassMergeValidation runs every fixture's records through
 // the guard merge applies, so import cannot persist a record merge refuses.
-func TestImportedRecordsPassCheckInteraction(t *testing.T) {
+func TestImportedRecordsPassMergeValidation(t *testing.T) {
 	for _, name := range []string{fixtureV2, fixtureV3, "v3-nots.cast"} {
 		t.Run(name, func(t *testing.T) {
 			dir := newSession(t, testT0)
 			mustRun(t, Options{SessionDir: dir, Cast: fixture(t, name)})
 			for i, line := range readLines(t, filepath.Join(dir, session.InteractionsFile)) {
-				if err := timeline.CheckInteraction([]byte(line), testT0); err != nil {
+				if _, err := timeline.DecodeInteraction([]byte(line), testT0); err != nil {
 					t.Errorf("record %d %v", i+1, err)
 				}
 			}
@@ -1034,8 +1163,7 @@ func TestImportThenMergeInterleaves(t *testing.T) {
 	}
 }
 
-// TestReportRendersTerminalEvents is criterion 4: the existing event rendering,
-// unchanged.
+// The archive retains the original colors while the report shows plain text.
 func TestReportRendersTerminalEvents(t *testing.T) {
 	dir := newSession(t, testT0)
 	writeTranscript(t, dir)
@@ -1043,30 +1171,31 @@ func TestReportRendersTerminalEvents(t *testing.T) {
 	if _, _, err := timeline.Merge(dir); err != nil {
 		t.Fatalf("Merge: %v", err)
 	}
+	before := snapshot(t, dir)
 	md, err := report.Render(dir, 2.5)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	for _, want := range []string{
 		"**[-00:02] P1:** ",
-		// report escapes the underscore for its Markdown sink; the record is
-		// rendered by the existing eventLine, unchanged.
 		"- [-00:02] terminal\\_output ",
 		"[00:00] terminal\\_output ",
 		"ls --color",
+		`terminal\_output "docs  internal  README.md"`,
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("report does not contain %q\n%s", want, md)
 		}
 	}
-	// SafeText strips the ESC byte, so no raw terminal control sequence reaches
-	// report.md — the printable CSI tail stays, which is why the how-to asks for
-	// colour to be disabled at record time.
-	if strings.ContainsRune(md, 0x1b) {
-		t.Error("report.md carries a raw ESC byte")
+	if strings.ContainsRune(md, 0x1b) || strings.Contains(md, "0;32m") || strings.Contains(md, "0;34m") {
+		t.Error("report.md carries terminal color controls")
 	}
-	if !strings.Contains(md, "0;34m") {
-		t.Error("report.md does not show the printable CSI residue the docs describe")
+	assertSessionUnchanged(t, dir, before)
+	for _, name := range []string{session.TerminalCastFile, session.InteractionsFile, session.TimelineFile} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || !bytes.Contains(raw, []byte(`\u001b[0;34mdocs\u001b[0m`)) {
+			t.Errorf("%s lost the original color controls: %v", name, err)
+		}
 	}
 }
 
@@ -1120,6 +1249,18 @@ func TestDropTallyIsBounded(t *testing.T) {
 	}
 }
 
+func TestInputDoesNotConsumeOtherCodeSlots(t *testing.T) {
+	lines := []string{`{"version":3}`, `[0,"i","x"]`}
+	for i := 0; i < maxDropCodes; i++ {
+		lines = append(lines, fmt.Sprintf(`[0,"c%d",""]`, i))
+	}
+	lines = append(lines, `[0,"o","done"]`)
+	_, log := mustRun(t, Options{SessionDir: newSession(t, testT0), Cast: writeCast(t, lines...)})
+	if strings.Count(log, "unrecognised") != maxDropCodes || strings.Contains(log, "under further codes") {
+		t.Errorf("early input reduced the number of other codes in the summary: %s", log)
+	}
+}
+
 // TestInputCountSurvivesTheTallyBound is the privacy regression: the dropped-
 // keystroke count is a disclosure, not a scoping note, so a cast that fills the
 // tally with junk codes before its first `i` event must not swallow that count
@@ -1137,7 +1278,7 @@ func TestInputCountSurvivesTheTallyBound(t *testing.T) {
 		fmt.Sprintf(`[%d,"o","real output\r\n"]`, maxDropCodes+2),
 	)
 	_, log := mustRun(t, Options{SessionDir: dir, Cast: writeCast(t, lines...)})
-	if want := "dropped 2 input (i) event(s): keystrokes are never imported"; !strings.Contains(log, want) {
+	if want := "dropped 2 input (i) event(s) from the timeline."; !strings.Contains(log, want) || !strings.Contains(log, "The original input remains in terminal.cast and the complete ZIP.") {
 		t.Errorf("want %q on stderr, got %q", want, log)
 	}
 }
@@ -1175,5 +1316,32 @@ func TestDropLineClipsALongCode(t *testing.T) {
 	}
 	if !strings.Contains(log, "…") {
 		t.Errorf("printed output %q does not mark the clip", log)
+	}
+}
+
+func TestInvalidCastKeepsPriorImport(t *testing.T) {
+	for _, version := range []int{2, 3} {
+		for _, bad := range []string{`[null,"o","hello"]`, `[0,null,"hello"]`, `[0,"o",null]`, `[-0.0000001,"o","hello"]`} {
+			t.Run(fmt.Sprintf("v%d/%s", version, bad), func(t *testing.T) {
+				dir := newSession(t, testT0)
+				mustRun(t, Options{SessionDir: dir, Cast: fixture(t, fixtureV2)})
+				before := snapshot(t, dir)
+				path := writeCast(t, fmt.Sprintf(`{"version":%d}`, version), bad, `[1,"o","valid"]`)
+				_, err := Run(Options{SessionDir: dir, Cast: path, OffsetSet: true, Log: &bytes.Buffer{}})
+				if err == nil || !strings.Contains(err.Error(), ":2:") {
+					t.Fatalf("want an error on line 2, got %v", err)
+				}
+				assertSessionUnchanged(t, dir, before)
+			})
+		}
+	}
+}
+
+func TestInvalidTimestampWithExplicitOffsetNamesHeaderRepair(t *testing.T) {
+	dir := newSession(t, testT0)
+	path := writeCast(t, `{"version":2,"timestamp":"unknown"}`, `[0,"o","hello"]`)
+	_, err := Run(Options{SessionDir: dir, Cast: path, OffsetSet: true, Offset: 2, Log: &bytes.Buffer{}})
+	if err == nil || !strings.Contains(err.Error(), "correct or remove") {
+		t.Fatalf("want instructions to repair the header, got %v", err)
 	}
 }
