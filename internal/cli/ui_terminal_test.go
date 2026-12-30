@@ -45,9 +45,10 @@ func TestFaderColors(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	v := outputView(true, false)
 	for _, text := range []string{v.start(), v.uiBanner("address", "library")} {
-		if strings.Count(text, "\x1b[1;31m╋\x1b[0m") != 2 || strings.Count(text, "\x1b[1;31m┻\x1b[0m") != 1 ||
-			!strings.Contains(text, "\x1b[1;36m┃┃┃\x1b[0m") || !strings.Contains(text, "\x1b[1mtestimony\x1b[0m") {
-			t.Errorf("expected three red faders on cyan tracks: %q", text)
+		if strings.Count(text, "\x1b[1m╋\x1b[0m") != 2 || strings.Count(text, "\x1b[1m┻\x1b[0m") != 1 ||
+			!strings.Contains(text, "\x1b[1;34m┃\x1b[0m\x1b[1;31m┃\x1b[0m\x1b[1;33m┃\x1b[0m") ||
+			!strings.Contains(text, "\x1b[1;32m╹\x1b[0m") || !strings.Contains(text, "\x1b[1mtestimony\x1b[0m") {
+			t.Errorf("expected three plain sliders on blue, red, yellow and green bars: %q", text)
 		}
 	}
 	banner := v.uiBanner("address", "library")
@@ -67,7 +68,7 @@ func TestTerminalTitles(t *testing.T) {
 		tty, noColor                   bool
 		locale, compact, status, start string
 	}{
-		{true, false, "en_GB.UTF-8", "\n  \x1b[1;36m╻\x1b[0m\x1b[1;31m▂▔━\x1b[0m\x1b[1;36m╻\x1b[0m  \x1b[1mtestimony\x1b[0m", " \x1b[2mstatus\x1b[0m", ""},
+		{true, false, "en_GB.UTF-8", "\n  \x1b[1;34m╻\x1b[0m\x1b[1;31m▂\x1b[0m\x1b[1;33m▔\x1b[0m\x1b[1;32m━\x1b[0m\x1b[1;34m╻\x1b[0m  \x1b[1mtestimony\x1b[0m", " \x1b[2mstatus\x1b[0m", ""},
 		{true, true, "en_GB.UTF-8", "\n  ╻▂▔━╻  testimony", " status", faderTop + "testimony" + faderBottom},
 		{true, true, "", "\n  ╻▂▔━╻  testimony", " status", faderTop + "testimony" + faderBottom},
 		{true, true, "C", "\n  |_^-|  testimony", " status", "\n   |+|\n  |||+|  testimony\n   +||\n"},

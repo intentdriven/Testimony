@@ -156,11 +156,20 @@ code { font: .8125rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .appearance select { position: absolute; inset: 0; min-width: var(--control); width: 100%; height: 100%; opacity: 0; font-size: 1rem; }
 .brand { font-weight: 710; font-size: 1.3125rem; line-height: 1.1; letter-spacing: -.045em; gap: 10px; min-width: 0; }
 .brand-icon {
-  flex: none; width: 38px; height: 38px; border-radius: 24%; color: white;
-  background: linear-gradient(135deg, #00ebff, #0052ff 37%, #1711fa 65%, #9600ff);
-  box-shadow: inset 0 1px 2px #ffffff85, inset 0 -1px 2px #00167355, 0 3px 7px #2a46a42e;
+  flex: none; width: 38px; height: 38px; border-radius: 24%;
+  background: #f6f7f9; box-shadow: inset 0 0 0 1px #c5ccd7;
 }
-.brand-icon svg { width: 64%; height: 64%; }
+/* Coloured bars with black sliders in light mode, the reverse in dark mode. */
+.brand-icon svg { width: 64%; height: 64%; stroke: #161a22; }
+.brand-icon path { stroke-width: 2.6; }
+.brand-icon path:nth-child(n+6) { stroke-width: 1.8; }
+:root:not([data-theme=dark]) .brand-icon path:is(:nth-child(1), :nth-child(5)),
+:root[data-theme=dark] .brand-icon path:nth-child(6) { stroke: #2b5fae; }
+:root:not([data-theme=dark]) .brand-icon path:nth-child(2),
+:root[data-theme=dark] .brand-icon path:nth-child(7) { stroke: #c63e3b; }
+:root:not([data-theme=dark]) .brand-icon path:nth-child(3),
+:root[data-theme=dark] .brand-icon path:nth-child(8) { stroke: #e39a2e; }
+:root:not([data-theme=dark]) .brand-icon path:nth-child(4) { stroke: #3e9a45; }
 #app { display: flex; height: 100vh; height: 100dvh; overflow: hidden; isolation: isolate; }
 .sidebar, .workspace { display: flex; flex-direction: column; overflow-y: auto; }
 .workspace { flex: 1; min-width: 0; padding: 0 var(--gutter) var(--gutter) 0; }
@@ -761,6 +770,8 @@ body:has(.dialog[open]:not([inert])) #app, .show-library .workspace { filter: bl
   :root[data-theme] :is(button:not(.backdrop), input:not([type=range]), select, textarea, .appearance, .brand-icon) {
     color: CanvasText; background: Canvas; border-color: CanvasText;
   }
+  :root[data-theme] .brand-icon path:nth-child(n) { stroke: CanvasText; }
+  :root[data-theme] .brand-icon path:nth-child(n+6) { stroke: LinkText; }
   :root[data-theme] .scrub input { background: transparent; }
   .scrub input::-moz-range-thumb { background: CanvasText; border-color: Canvas; }
   .scrub input::-webkit-slider-thumb { background: CanvasText; border-color: Canvas; }

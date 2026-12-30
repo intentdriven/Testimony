@@ -163,8 +163,15 @@ async function appearanceChecks(large) {
   const root = document.documentElement;
   const welcome = get('explore-sample');
   const mark = document.querySelector('.topbar .brand-icon svg');
-  check(mark?.getAttribute('aria-hidden') === 'true' && mark.querySelector('[stroke="#ff160e"]'),
-    'The welcome screen lacks the red fader mark');
+  const strokes = () => Array.from(mark.children, n => getComputedStyle(n).stroke);
+  const ink = 'rgb(22, 26, 34)', blue = 'rgb(43, 95, 174)', red = 'rgb(198, 62, 59)', amber = 'rgb(227, 154, 46)';
+  const marks = {
+    light: [blue, red, amber, 'rgb(62, 154, 69)', blue, ink, ink, ink],
+    dark: [ink, ink, ink, ink, ink, blue, red, amber],
+  };
+  const checkMark = () => check(mark?.getAttribute('aria-hidden') === 'true' &&
+    String(strokes()) === String(marks[root.dataset.theme]), 'The mark does not match the ' + root.dataset.theme + ' appearance');
+  checkMark();
   check(document.querySelector('.welcome h1')?.innerText === 'Start your first session', 'Incorrect empty library welcome');
   check(welcome.innerText.includes('00:22') && welcome.innerText.includes('I clicked save and nothing happened') &&
     welcome.innerText.includes('Narrated replay'), 'The invitation does not show the sample quote, time and narrated replay');
@@ -201,6 +208,7 @@ async function appearanceChecks(large) {
     theme.dispatchEvent(new Event('change'));
     check(getComputedStyle(root).colorScheme === (mode === 'system' ?
       (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : mode), 'Wrong appearance after ' + mode);
+    checkMark();
   };
   chooseTheme('dark');
   chooseTheme('light');

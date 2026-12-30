@@ -98,6 +98,15 @@ func (v terminalView) wordmark(command string) string {
 	return title
 }
 
+// The bars take the colours of the four abcd letters from left to right, with
+// blue again at the end.
+const (
+	markBlue   = "1;34"
+	markRed    = "1;31"
+	markYellow = "1;33"
+	markGreen  = "1;32"
+)
+
 // Keep help and status on one line, with the same low, high, middle
 // slider positions as the full mark.
 func (v terminalView) title(command string) string {
@@ -109,8 +118,10 @@ func (v terminalView) title(command string) string {
 	if v.ascii {
 		rail, sliders = "|", "_^-"
 	}
-	side := v.paint("1;36", rail)
-	return side + v.paint("1;31", sliders) + side + "  " + title
+	side := v.paint(markBlue, rail)
+	s := []rune(sliders)
+	return side + v.paint(markRed, string(s[0])) + v.paint(markYellow, string(s[1])) +
+		v.paint(markGreen, string(s[2])) + side + "  " + title
 }
 
 func (v terminalView) bannerTitle(command string) string {
@@ -118,17 +129,19 @@ func (v terminalView) bannerTitle(command string) string {
 	if !v.tty {
 		return title
 	}
-	rail := func(s string) string { return v.paint("1;36", s) }
-	slider := func(s string) string { return v.paint("1;31", s) }
-	top, middle, bottom := "╻", "┃┃┃", "┃╹"
-	cross, foot, side := "╋", "┻", "┃"
+	top, side, end := "╻", "┃", "╹"
+	cross, foot := "╋", "┻"
 	if v.ascii {
-		top, middle, bottom = "|", "|||", "||"
-		cross, foot, side = "+", "+", "|"
+		top, side, end = "|", "|", "|"
+		cross, foot = "+", "+"
 	}
-	return " " + rail(top) + slider(cross) + rail(top) + "\n" +
-		"  " + rail(middle) + slider(cross) + rail(side) + "  " + title + "\n" +
-		"   " + slider(foot) + rail(bottom)
+	// A terminal's background is unknown. Bold text in its own colour stands
+	// out from the coloured bars on either a light or a dark one.
+	slider := func(s string) string { return v.paint("1", s) }
+	return " " + v.paint(markRed, top) + slider(cross) + v.paint(markGreen, top) + "\n" +
+		"  " + v.paint(markBlue, side) + v.paint(markRed, side) + v.paint(markYellow, side) +
+		slider(cross) + v.paint(markBlue, side) + "  " + title + "\n" +
+		"   " + slider(foot) + v.paint(markYellow, side) + v.paint(markGreen, end)
 }
 
 func (v terminalView) uiBanner(address, root string) string {

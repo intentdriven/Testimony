@@ -1,6 +1,5 @@
 // Only program-owned icon paths become markup. Session text is always a text node.
 const paths = {
-  brand: 'M2.4 9.4v4.4M7.2 3v13.6M12 3v18.4M16.8 3v13.6M21.6 9.4v4.4',
   logo: 'M4 10v4m4-9v14m4-16v18m4-14v10m4-7v4',
   appearance: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 3a9 9 0 0 0 0 18Z',
   panel: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2zM9 4v16',
@@ -34,6 +33,11 @@ const paths = {
   keyboard: 'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM6 9h.2M10 9h.2M14 9h.2M18 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M9 15h6',
 };
 
+// Five bars, then three sliders. The stylesheet colours each one, because the
+// light and dark marks differ.
+const mark = ['M2.4 9.4v4.4', 'M7.2 3v13.6', 'M12 3.8v17.6', 'M16.8 2.2v14.4', 'M21.6 9.4v4.4',
+  'M6 13h2.4', 'M10.8 6.4h2.4', 'M15.6 9.7H18'];
+
 export function icon(name, size = 18) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
@@ -41,18 +45,19 @@ export function icon(name, size = 18) {
   svg.setAttribute('width', size);
   svg.setAttribute('height', size);
   svg.setAttribute('aria-hidden', 'true');
+  if (name === 'brand') {
+    svg.append(...mark.map(d => {
+      const part = document.createElementNS(ns, 'path');
+      part.setAttribute('d', d);
+      return part;
+    }));
+    return svg;
+  }
   const path = document.createElementNS(ns, 'path');
   path.setAttribute('d', paths[name]);
-  path.setAttribute('stroke-width', name === 'logo' || name === 'brand' ? 2.6 : 1.8);
+  path.setAttribute('stroke-width', name === 'logo' ? 2.6 : 1.8);
   path.setAttribute('fill', ['play', 'pause', 'stop', 'appearance'].includes(name) ? 'currentColor' : 'none');
   svg.append(path);
-  if (name === 'brand') {
-    const sliders = path.cloneNode();
-    sliders.setAttribute('d', 'M6 13h2.4M10.8 6.4h2.4M15.6 9.7H18');
-    sliders.setAttribute('stroke-width', '1.8');
-    sliders.setAttribute('stroke', '#ff160e');
-    svg.append(sliders);
-  }
   return svg;
 }
 

@@ -1,5 +1,8 @@
 <div align="center">
-  <img src=".github/assets/testimony.png" width="116" height="116" alt="Testimony waveform with three red sliders">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/testimony-dark.png">
+    <img src=".github/assets/testimony.png" width="116" height="116" alt="Testimony logo: five upright bars, three of them with sliders">
+  </picture>
   <h1>Testimony</h1>
   <!-- web:tagline -->
   <p><strong>Listen to what your users said. See what they clicked.</strong></p>
