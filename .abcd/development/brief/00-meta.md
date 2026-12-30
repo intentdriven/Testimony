@@ -1,6 +1,8 @@
 # Meta
 
-Conventions for this brief:
+Conventions (TEST 2 - PLEASE APPLY) for this brief:
+
+hello ...
 
 - **Numbered folders and files** with two-digit zero-padded prefixes (`01-`,
   `02-`, …) so sort order survives past nine entries; **kebab-case** names
