@@ -127,7 +127,7 @@ func (a *sessionArchive) prepare(dir, revision string, stream bool) int {
 		entry := &a.files[len(a.files)-1]
 		if entry.reviewable() {
 			fd := int(f.Fd())
-			if syscall.Flock(fd, syscall.LOCK_SH|syscall.LOCK_NB) != nil {
+			if session.LockReviewRead(f) != nil {
 				return http.StatusConflict
 			}
 			defer syscall.Flock(fd, syscall.LOCK_UN)

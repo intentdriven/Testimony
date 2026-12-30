@@ -338,13 +338,23 @@ func OpenRecordSource(path string) (*RecordSource, error) {
 // ErrSourceChanged means a merge or review invalidated an in-flight answer.
 var ErrSourceChanged = errors.New("evidence changed while reading the answer")
 
+// LockReviewRead keeps an appendable review file stable while reading.
+// The caller closes the file or unlocks it before a slow transfer.
+func LockReviewRead(f *os.File) error {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return ErrSessionBusy
+	}
+	return err
+}
+
 // The pipeline lock protects timeline replacements. Reviews can also append
 // verdicts in place. Pin that prefix with a shared lock through publication.
 // Never wait for a second record lock. The two names could even be hard links.
 func (s *RecordSource) check() error {
 	if s.before.Name() == FindingsFile {
-		if err := syscall.Flock(int(s.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-			return fmt.Errorf("cannot lock %s for reading, try again when review finishes: %w", FindingsFile, err)
+		if err := LockReviewRead(s.File); err != nil {
+			return err
 		}
 	}
 	now, err := os.Lstat(s.Name())

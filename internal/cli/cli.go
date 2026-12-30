@@ -192,11 +192,11 @@ func Run(args []string) int {
 		if code != 0 {
 			return code
 		}
-		md, err := report.Render(sess, *window)
+		path, err := report.Save(sess, *window)
 		if err != nil {
 			return fail(err)
 		}
-		return writeDocument(filepath.Join(sess, session.ReportFile), md)
+		return announceSaved("wrote " + session.SafeText(path) + "\n")
 
 	case "record":
 		root, rootErr := defaultSessionRoot()

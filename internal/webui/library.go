@@ -301,7 +301,13 @@ func (l *library) export(w http.ResponseWriter, r *http.Request, dir string, m s
 		http.Error(w, "Invalid report choice.", http.StatusBadRequest)
 		return
 	}
+	release, err := report.LockInputs(dir)
+	if err != nil {
+		exportError(w, http.StatusConflict)
+		return
+	}
 	md, recordingOnly, err := report.RenderExport(dir)
+	release()
 	if err != nil {
 		http.Error(w, "Cannot render the report. Check the session timeline and findings.", 422)
 		return

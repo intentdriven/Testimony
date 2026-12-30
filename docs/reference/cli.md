@@ -40,7 +40,13 @@ A recognised flag cannot stand in for a missing value. For a literal filename th
 
 ## Session files and output
 
-A live `record clicks` or `record` session holds a lock until capture stops. `transcribe`, `import` and `merge` each require that same lock, so only one command can change the evidence at a time. An overlapping command exits with status 1 and reports that the session is busy. Each command releases its lock on exit. An ingest takes this lock when saving findings, test drafts, or code references.
+A live `record clicks` or `record` session holds a lock until capture stops.
+`transcribe`, `import`, `merge`, and `report` use the same lock. An ingest
+takes the lock when saving findings, test drafts, or code references.
+An overlapping command that cannot acquire the lock exits with status 1
+and reports that the session is busy. A report also holds the findings
+steady while it reads the verdicts. Downloads release these locks before
+sending the document.
 
 Testimony leaves the session available while it reads an answer. Before
 saving, it checks that the source still matches the one used to validate

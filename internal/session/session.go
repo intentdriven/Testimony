@@ -394,9 +394,11 @@ func WriteStringAtomicNoFollow(path, data string, perm os.FileMode) error {
 	})
 }
 
-// LockPipeline serializes capture, import, transcribe, merge and record
-// publication. Lock the stable directory because outputs
-// can be replaced. Closing the returned descriptor releases the lock.
+// ErrSessionBusy distinguishes overlapping work from malformed input.
+var ErrSessionBusy = errors.New("session is busy: wait for the current command to finish and try again")
+
+// LockPipeline coordinates changes to session files and report snapshots.
+// The stable directory survives file replacement. Close it to unlock.
 func LockPipeline(dir string) (*os.File, error) {
 	f, err := os.Open(dir)
 	if err != nil {
@@ -405,7 +407,7 @@ func LockPipeline(dir string) (*os.File, error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("session is busy: wait for the current command to finish and try again")
+			return nil, ErrSessionBusy
 		}
 		return nil, fmt.Errorf("lock session: %w", err)
 	}

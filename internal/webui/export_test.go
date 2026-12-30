@@ -516,3 +516,45 @@ func TestExportAbortsIfRecordingChangesDuringTransfer(t *testing.T) {
 	req := httptest.NewRequest("GET", origin+path+"/archive?revision="+preview.Revision, nil)
 	h.ServeHTTP(w, req)
 }
+
+func TestStandaloneReportChecksSessionBeforeSending(t *testing.T) {
+	root := t.TempDir()
+	h := unlocked(t, webui.Options{Root: root}, host)
+	path := sampleSession(t, h)
+	dir := filepath.Join(root, filepath.Base(path))
+	lock, err := session.LockPipeline(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := path + "/report?timeline=1"
+	res := request(h, "GET", endpoint, "")
+	lock.Close()
+	if res.Code != http.StatusConflict || res.Header().Get("Content-Disposition") != "" {
+		t.Errorf("unsafe report while evidence changes: %d", res.Code)
+	}
+	findings, err := os.Open(filepath.Join(dir, session.FindingsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer findings.Close()
+	if err := syscall.Flock(int(findings.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	res = request(h, "HEAD", endpoint, "")
+	if res.Code != http.StatusConflict || res.Header().Get("Content-Disposition") != "" {
+		t.Errorf("report during a verdict: %d", res.Code)
+	}
+	if err := syscall.Flock(int(findings.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	release := delayResponse(t, h, httptest.NewRequest("GET", origin+endpoint, nil))
+	defer release()
+	lock, err = session.LockPipeline(dir)
+	if err != nil {
+		t.Fatal("the report kept the session locked during transfer")
+	}
+	lock.Close()
+	if err := syscall.Flock(int(findings.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal("the report kept findings locked during transfer")
+	}
+}

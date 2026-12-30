@@ -577,3 +577,16 @@ func TestStatusRefusesProposalsFromAnotherSession(t *testing.T) {
 		})
 	}
 }
+
+func TestReportRefusesActiveMerge(t *testing.T) {
+	dir := miniSession(t)
+	lock, err := session.LockPipeline(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	code, out, msg := runStatusCommand(t, "report", "-session", dir)
+	if code != 1 || out != "" || !strings.Contains(msg, "busy") || session.HasFile(dir, session.ReportFile) {
+		t.Fatalf("reported a session while evidence was changing: %d, %q, %q", code, out, msg)
+	}
+}

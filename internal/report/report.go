@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -18,6 +19,49 @@ import (
 
 // DefaultWindow is the speech-to-event join window in seconds.
 const DefaultWindow = 2.5
+
+// LockInputs protects a standalone report from a concurrent merge or
+// verdict. A full ZIP already holds these locks. The caller must release
+// before sending the document or writing a confirmation to the terminal.
+func LockInputs(dir string) (release func(), err error) {
+	pipeline, err := session.LockPipeline(dir)
+	if err != nil {
+		return nil, err
+	}
+	// Missing and unreadable findings are nonfatal. renderFindings
+	// includes an availability notice for either case.
+	findings, err := session.OpenFileNoFollowRead(filepath.Join(dir, session.FindingsFile))
+	if err != nil {
+		return func() { pipeline.Close() }, nil
+	}
+	if err := session.LockReviewRead(findings); err != nil {
+		findings.Close()
+		pipeline.Close()
+		return nil, err
+	}
+	return func() {
+		findings.Close()
+		pipeline.Close()
+	}, nil
+}
+
+// Save keeps one evidence snapshot through publication of report.md.
+func Save(dir string, window float64) (string, error) {
+	release, err := LockInputs(dir)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	path := filepath.Join(dir, session.ReportFile)
+	if _, err := session.CheckOutput(path); err != nil {
+		return "", err
+	}
+	md, err := Render(dir, window)
+	if err != nil {
+		return "", err
+	}
+	return path, session.WriteStringAtomicNoFollow(path, md, 0o644)
+}
 
 // Render reads manifest + timeline from dir and returns the Markdown report.
 // window is the utterance↔event join window in seconds.

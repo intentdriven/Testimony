@@ -74,12 +74,7 @@ func create(root string, source fs.FS) (result Result, err error) {
 	if err != nil {
 		return Result{}, err
 	}
-	md, err := report.Render(stage, report.DefaultWindow)
-	if err != nil {
-		return Result{}, err
-	}
-	path := filepath.Join(stage, session.ReportFile)
-	if err := session.WriteStringAtomicNoFollow(path, md, 0o644); err != nil {
+	if _, err := report.Save(stage, report.DefaultWindow); err != nil {
 		return Result{}, err
 	}
 	dir := filepath.Join(root, name)
