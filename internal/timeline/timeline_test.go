@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"context"
 	"errors"
 	"math"
 	"os"
@@ -825,5 +826,23 @@ func TestMergeShortenedWordsCannotTimeNextUtterance(t *testing.T) {
 	}
 	if got := us[1].Words; len(got) != 1 || got[0] != (Word{W: "Click", T: 3}) {
 		t.Fatalf("only Click has an alignment in the second row, got %v", got)
+	}
+}
+
+func TestScanEntriesStopsBeforeNextReportRow(t *testing.T) {
+	dir := t.TempDir()
+	data := `{"t":1,"src":"speech","id":"utt-001"}` + "\ninvalid\n"
+	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	count := 0
+	err := ScanEntriesContext(ctx, dir, func(Entry, int) {
+		count++
+		cancel()
+	})
+	if count != 1 || !errors.Is(err, context.Canceled) {
+		t.Errorf("expected a canceled report after one row, got %d, %v", count, err)
 	}
 }

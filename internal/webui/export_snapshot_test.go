@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -53,7 +54,7 @@ func TestExportInventoryChangesDuringPreparation(t *testing.T) {
 			}
 			var a sessionArchive
 			defer a.close()
-			if status := a.prepare(dir, "", false); status != http.StatusOK {
+			if status := a.prepare(context.Background(), dir, "", false); status != http.StatusOK {
 				t.Fatalf("initial snapshot: %d", status)
 			}
 			switch change {
@@ -70,7 +71,7 @@ func TestExportInventoryChangesDuringPreparation(t *testing.T) {
 				put(session.TimelineFile, "\n")
 			}
 			for _, stream := range []bool{false, true} {
-				if status := a.prepareDownload(dir, stream); status != http.StatusConflict {
+				if status := a.prepareDownload(context.Background(), dir, stream); status != http.StatusConflict {
 					t.Errorf("stream=%v, expected a conflict before sending the report, got %d", stream, status)
 				}
 			}

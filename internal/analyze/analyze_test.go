@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1663,5 +1664,27 @@ func TestIngestExplainsForeignSpeechIDs(t *testing.T) {
 	mixed := strings.Replace(goodAnswer, "\"utt-004\"", "\"u2\",\"utt-004\"", 1)
 	if _, err := Ingest(dir, strings.NewReader(mixed), testProv); err != nil {
 		t.Fatalf("valid additional anchor: %v", err)
+	}
+}
+
+type cancelOnRead struct {
+	*strings.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelOnRead) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	r.cancel()
+	return n, err
+}
+
+func TestCanceledFindingsReturnNoPartialReview(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	data := `{"id":"F-001","t":1,"quote":"Save"}` + "\ninvalid\n"
+	reader := cancelOnRead{strings.NewReader(data), cancel}
+	p, fs, vs, err := parseRecords(ctx, reader, session.FindingsFile, nil, "")
+	if !errors.Is(err, context.Canceled) || p != nil || fs != nil || vs != nil {
+		t.Errorf("expected cancellation without findings or decisions, got %d, %d, %v", len(fs), len(vs), err)
 	}
 }

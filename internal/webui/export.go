@@ -3,6 +3,7 @@ package webui
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -105,7 +106,7 @@ func (a *sessionArchive) close() {
 // Prepare the exact same list for the preview and the download. Hold the
 // pipeline and review locks only while opening files and rendering the report.
 // Open descriptors survive replacements and the original sizes bound appends.
-func (a *sessionArchive) prepare(dir, revision string, stream bool) int {
+func (a *sessionArchive) prepare(ctx context.Context, dir, revision string, stream bool) int {
 	lock, err := session.LockPipeline(dir)
 	if err != nil {
 		return http.StatusConflict
@@ -155,12 +156,12 @@ func (a *sessionArchive) prepare(dir, revision string, stream bool) int {
 	if revision != a.revision {
 		return http.StatusConflict
 	}
-	return a.prepareDownload(dir, stream)
+	return a.prepareDownload(ctx, dir, stream)
 }
 
 // The caller keeps the pipeline and review locks until the report is ready.
-func (a *sessionArchive) prepareDownload(dir string, stream bool) int {
-	md, _, err := report.RenderExport(dir)
+func (a *sessionArchive) prepareDownload(ctx context.Context, dir string, stream bool) int {
+	md, _, err := report.RenderExport(ctx, dir)
 	if err != nil {
 		return http.StatusUnprocessableEntity
 	}
@@ -168,6 +169,9 @@ func (a *sessionArchive) prepareDownload(dir string, stream bool) int {
 		// Only a GET needs to pin appendable prefixes. Oversized logs
 		// cannot be reviewed and follow the ordinary no-growth rule.
 		for i := range a.files {
+			if ctx.Err() != nil {
+				return http.StatusRequestTimeout
+			}
 			f := &a.files[i]
 			if !f.reviewable() || f.info.Size() > session.MaxJSONLBytes {
 				continue
@@ -209,7 +213,7 @@ func (a *sessionArchive) matchesInventory(dir string) bool {
 func (l *library) previewExport(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
 	var a sessionArchive
 	defer a.close()
-	if status := a.prepare(dir, "", false); status != http.StatusOK {
+	if status := a.prepare(r.Context(), dir, "", false); status != http.StatusOK {
 		exportError(w, status)
 		return
 	}
@@ -240,7 +244,11 @@ func (l *library) archive(w http.ResponseWriter, r *http.Request, dir string, m 
 	}
 	var a sessionArchive
 	defer a.close()
-	if status := a.prepare(dir, revision, r.Method == http.MethodGet); status != http.StatusOK {
+	status := a.prepare(r.Context(), dir, revision, r.Method == http.MethodGet)
+	if r.Context().Err() != nil {
+		return
+	}
+	if status != http.StatusOK {
 		exportError(w, status)
 		return
 	}

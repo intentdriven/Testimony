@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -52,7 +53,7 @@ func indexTimeline(input *session.RecordSource) (timelineIndex, error) {
 	// and scalar bounds. Structural errors take precedence over duplicate
 	// IDs, as in LoadTimeline.
 	var idErr error
-	err := timeline.ScanSource(input, func(e timeline.Entry, n int) {
+	err := timeline.ScanSource(context.Background(), input, func(e timeline.Entry, n int) {
 		if idErr != nil {
 			return
 		}

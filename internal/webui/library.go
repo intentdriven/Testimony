@@ -112,6 +112,9 @@ type sessionHandler func(http.ResponseWriter, *http.Request, string, session.Man
 
 func (l *library) withSession(next sessionHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Context().Err() != nil {
+			return
+		}
 		id := r.PathValue("id")
 		if !visibleID(id) {
 			http.NotFound(w, r)
@@ -251,7 +254,10 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 	if r.Context().Err() != nil {
 		return
 	}
-	_, fs, vs, err := analyze.Load(dir)
+	_, fs, vs, err := analyze.LoadContext(r.Context(), dir)
+	if r.Context().Err() != nil {
+		return
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		http.Error(w, "Cannot read findings.jsonl. Check the file before reviewing.", 422)
 		return
@@ -260,7 +266,10 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 	// exists. NewTranscript checks the exact inputs again under lock.
 	data.CanTranscribe = data.Audio && !data.Transcript && !hasSpeech &&
 		(len(data.Timeline) == 0 || data.Interactions) && errors.Is(err, os.ErrNotExist)
-	data.findingState = reviewState(fs, vs)
+	data.findingState = reviewStateContext(r.Context(), fs, vs)
+	if r.Context().Err() != nil {
+		return
+	}
 	choice := "recording=1"
 	if data.Merged {
 		choice = "timeline=1"
@@ -281,9 +290,20 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 }
 
 func reviewState(fs []analyze.Finding, vs []analyze.Verdict) findingState {
-	data := findingState{Findings: make([]finding, 0, len(fs)), Revision: review.Revision(fs, vs)}
+	return reviewStateContext(context.Background(), fs, vs)
+}
+
+func reviewStateContext(ctx context.Context, fs []analyze.Finding, vs []analyze.Verdict) findingState {
+	rev := review.Revision(fs, vs)
+	if ctx.Err() != nil {
+		return findingState{}
+	}
+	data := findingState{Findings: make([]finding, 0, len(fs)), Revision: rev}
 	statuses := analyze.EffectiveStatus(fs, vs)
 	for _, f := range fs {
+		if ctx.Err() != nil {
+			return findingState{}
+		}
 		status := statuses[f.ID]
 		f.Status = status.Value
 		// Project only the displayed values. The revision represents the
@@ -309,8 +329,11 @@ func (l *library) export(w http.ResponseWriter, r *http.Request, dir string, m s
 		exportError(w, http.StatusConflict)
 		return
 	}
-	md, recordingOnly, err := report.RenderExport(dir)
+	md, recordingOnly, err := report.RenderExport(r.Context(), dir)
 	release()
+	if r.Context().Err() != nil {
+		return
+	}
 	if err != nil {
 		http.Error(w, "Cannot render the report. Check the session timeline and findings.", 422)
 		return

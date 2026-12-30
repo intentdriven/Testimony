@@ -4,6 +4,7 @@
 package report
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -66,23 +67,26 @@ func Save(dir string, window float64) (string, error) {
 // Render reads manifest + timeline from dir and returns the Markdown report.
 // window is the utterance↔event join window in seconds.
 func Render(dir string, window float64) (string, error) {
-	md, _, err := render(dir, window, false)
+	md, _, err := render(context.Background(), dir, window, false)
 	return md, err
 }
 
 // RenderExport also covers recordings saved before the first merge. A
 // damaged timeline is still an error, never a reason to omit evidence.
 // The recordingOnly result describes the exact document that was rendered.
-func RenderExport(dir string) (md string, recordingOnly bool, err error) {
-	return render(dir, DefaultWindow, true)
+func RenderExport(ctx context.Context, dir string) (md string, recordingOnly bool, err error) {
+	return render(ctx, dir, DefaultWindow, true)
 }
 
-func render(dir string, window float64, allowRecording bool) (string, bool, error) {
+func render(ctx context.Context, dir string, window float64, allowRecording bool) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	man, err := session.LoadManifest(dir)
 	if err != nil {
 		return "", false, err
 	}
-	rows, err := readTimeline(dir)
+	rows, err := readTimeline(ctx, dir)
 	recordingOnly := allowRecording && errors.Is(err, fs.ErrNotExist) && session.HasRecording(dir)
 	if err != nil && !recordingOnly {
 		return "", false, err
@@ -131,15 +135,35 @@ func render(dir string, window float64, allowRecording bool) (string, bool, erro
 		return b.String(), true, nil
 	}
 
+	if err := writeTimeline(ctx, &b, rows, window); err != nil {
+		return "", false, err
+	}
+
+	b.WriteString("\n## Findings\n\n")
+	renderFindings(ctx, &b, dir)
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	return b.String(), false, nil
+}
+
+// writeTimeline keeps large event groups interruptible even when there
+// is only one utterance or the recording contains no speech.
+func writeTimeline(ctx context.Context, b *strings.Builder, rows reportTimeline, window float64) error {
+	events := rows.events
 	usedEvent := make([]bool, len(events))
 	ei := 0 // index into events, for standalone (unattached) ones
-	flushStandaloneBefore := func(t float64) {
+	flushStandaloneBefore := func(t float64) error {
 		for ei < len(events) && events[ei].at < t {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if !usedEvent[ei] {
-				writeEventLine(&b, events[ei])
+				writeEventLine(b, events[ei])
 			}
 			ei++
 		}
+		return nil
 	}
 
 	// Both streams are sorted, so the lower bound never moves backwards.
@@ -147,6 +171,9 @@ func render(dir string, window float64, allowRecording bool) (string, bool, erro
 	// just before speech can belong to it. First matching utterance wins.
 	next := 0
 	for _, u := range rows.speech {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		lo, hi := timeline.WindowBounds(u.at, u.end, window)
 		for next < len(events) && events[next].at < lo {
 			next++
@@ -156,7 +183,9 @@ func render(dir string, window float64, allowRecording bool) (string, bool, erro
 			usedEvent[next] = true
 			next++
 		}
-		flushStandaloneBefore(u.at)
+		if err := flushStandaloneBefore(u.at); err != nil {
+			return err
+		}
 		b.WriteString("\n**[")
 		b.WriteString(session.Clock(u.at))
 		b.WriteString("] ")
@@ -165,8 +194,11 @@ func render(dir string, window float64, allowRecording bool) (string, bool, erro
 		b.WriteString(u.text)
 		b.WriteString("”\n")
 		for _, e := range events[start:next] {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			b.WriteString("  ")
-			writeEventLine(&b, e)
+			writeEventLine(b, e)
 		}
 	}
 	// Flush every remaining standalone event. The sentinel is +Inf, not a finite
@@ -174,19 +206,18 @@ func render(dir string, window float64, allowRecording bool) (string, bool, erro
 	// past it (reachable from a hand-authored timeline.jsonl), omitting evidence
 	// from the report while merge and report both exited 0. Every JSON-decodable t
 	// is finite and so strictly less than +Inf, so this flushes all of them.
-	flushStandaloneBefore(math.Inf(1))
-
-	b.WriteString("\n## Findings\n\n")
-	renderFindings(&b, dir)
-	return b.String(), false, nil
+	return flushStandaloneBefore(math.Inf(1))
 }
 
 // renderFindings appends the Findings section: the provenance line, then the
 // findings grouped by effective status. When no findings file exists it leaves
 // a short, non-fatal notice — and no provenance line, since there is no file to
 // have a provenance. Report reads only derived text; it never touches media.
-func renderFindings(b *strings.Builder, dir string) {
-	prov, findings, verdicts, err := analyze.Load(dir)
+func renderFindings(ctx context.Context, b *strings.Builder, dir string) {
+	prov, findings, verdicts, err := analyze.LoadContext(ctx, dir)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			b.WriteString("_No findings yet — run `testimony analyze` then `testimony review`._\n")
@@ -227,6 +258,9 @@ func renderFindings(b *strings.Builder, dir string) {
 			continue
 		}
 		for _, f := range group {
+			if ctx.Err() != nil {
+				return
+			}
 			// The type and quote may be blank even after a successful load.
 			quote := inlineOr(f.Quote, "no quote")
 			fmt.Fprintf(b, "- **%s** %s · severity %d · [%s] — “%s” — %s",
@@ -353,11 +387,11 @@ type reportTimeline struct {
 
 // Reports join speech and events by position. Keep just the fields they
 // display, without retaining word alignments, IDs or arbitrary payloads.
-func readTimeline(dir string) (reportTimeline, error) {
+func readTimeline(ctx context.Context, dir string) (reportTimeline, error) {
 	var rows reportTimeline
 	var previous float64
 	ordered := true
-	err := timeline.ScanEntries(dir, func(e timeline.Entry, n int) {
+	err := timeline.ScanEntriesContext(ctx, dir, func(e timeline.Entry, n int) {
 		if n > 1 && e.T < previous {
 			ordered = false
 		}

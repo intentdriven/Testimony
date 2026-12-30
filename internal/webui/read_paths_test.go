@@ -12,7 +12,7 @@ import (
 func TestCanceledLibraryReadsDoNoWork(t *testing.T) {
 	h := unlocked(t, webui.Options{Root: t.TempDir()}, host)
 	path := sampleSession(t, h)
-	for _, target := range []string{"/api/sessions", path, path + "/analysis"} {
+	for _, target := range []string{"/api/sessions", path, path + "/analysis", path + "/report", path + "/export"} {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		r := httptest.NewRequest(http.MethodGet, origin+target, nil).WithContext(ctx)

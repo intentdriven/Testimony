@@ -1,6 +1,8 @@
 package report
 
 import (
+	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -1210,6 +1212,37 @@ func TestRenderOverlappingWindows(t *testing.T) {
 		}
 		if !strings.Contains(doc, "## Timeline\n\n"+tc.want+"\n## Findings") {
 			t.Errorf("window %v: unexpected event ownership or order:\n%s", tc.window, doc)
+		}
+	}
+}
+
+// Trigger cancellation as soon as the first event reaches the output.
+// A timer would make this check depend on the speed of the test machine.
+type cancelAfterEvent struct {
+	context.Context
+	cancel context.CancelFunc
+	output *strings.Builder
+}
+
+func (c cancelAfterEvent) Err() error {
+	if strings.Contains(c.output.String(), "First") {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestCancelWhileWritingReportEvents(t *testing.T) {
+	for _, attached := range []bool{false, true} {
+		var b strings.Builder
+		ctx, cancel := context.WithCancel(context.Background())
+		rows := reportTimeline{events: []*eventLine{{at: 1, kind: "First"}, {at: 2, kind: "Second"}}}
+		if attached {
+			rows.speech = []*speechLine{{at: 0, end: 2}}
+		}
+		err := writeTimeline(cancelAfterEvent{ctx, cancel, &b}, &b, rows, 1)
+		cancel()
+		if !errors.Is(err, context.Canceled) || !strings.Contains(b.String(), "First") || strings.Contains(b.String(), "Second") {
+			t.Errorf("attached=%v: expected cancellation after the first event, got %q, %v", attached, b.String(), err)
 		}
 	}
 }

@@ -359,21 +359,26 @@ func (r rawEntry) checkTime(path string, ordinal int) error {
 // its payloads. The payload is valid only during visit. As with ReadEntries
 // followed by CheckSrc, decoding errors precede time errors, then sources.
 func ScanEntries(dir string, visit func(Entry, int)) error {
+	return ScanEntriesContext(context.Background(), dir, visit)
+}
+
+// ScanEntriesContext stops scanning if the caller abandons the report.
+func ScanEntriesContext(ctx context.Context, dir string, visit func(Entry, int)) error {
 	input, err := session.OpenRecordSource(filepath.Join(dir, session.TimelineFile))
 	if err != nil {
 		return session.TimelineReadError(dir, err)
 	}
 	defer input.Close()
-	return ScanSource(input, visit)
+	return ScanSource(ctx, input, visit)
 }
 
 // ScanSource applies ScanEntries to an already open timeline, so the
 // caller can verify that same file at publication. The caller closes it.
-func ScanSource(input *session.RecordSource, visit func(Entry, int)) error {
+func ScanSource(ctx context.Context, input *session.RecordSource, visit func(Entry, int)) error {
 	path := input.Name()
 	dir := filepath.Dir(path)
 	var timeErr, sourceErr error
-	err := session.ScanPlainJSONL(input, func(r *rawEntry, n int) {
+	err := session.ScanPlainJSONL(ctx, input, func(r *rawEntry, n int) {
 		if timeErr == nil {
 			timeErr = r.checkTime(path, n)
 		}

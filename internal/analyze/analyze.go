@@ -13,6 +13,7 @@ package analyze
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,6 +241,11 @@ func (p Provenance) Valid() error {
 // written before the record existed, or one assembled by hand — which every
 // caller renders as "not recorded" rather than treating as a failure.
 func Load(dir string) (*Provenance, []Finding, []Verdict, error) {
+	return LoadContext(context.Background(), dir)
+}
+
+// LoadContext lets an abandoned session or export stop between review records.
+func LoadContext(ctx context.Context, dir string) (*Provenance, []Finding, []Verdict, error) {
 	path := filepath.Join(dir, session.FindingsFile)
 	// Route through the read-side no-follow guard, not plain os.Open: findings.jsonl
 	// in an exchanged (attacker-authored) session may be a symlink or a FIFO, and a
@@ -250,7 +256,7 @@ func Load(dir string) (*Provenance, []Finding, []Verdict, error) {
 		return nil, nil, nil, err
 	}
 	defer f.Close()
-	return ParseRecords(f, path)
+	return parseRecords(ctx, f, path, nil, "")
 }
 
 // LoadFindings reads the records required by review, drafting, and mapping.
@@ -297,7 +303,7 @@ func findingsReadError(dir string, err error) error {
 // are not checked here. backend is the one exception, filtered below, because it
 // is the field that *is* the claim.
 func ParseRecords(r io.Reader, name string) (*Provenance, []Finding, []Verdict, error) {
-	return parseRecords(r, name, nil, "")
+	return parseRecords(context.Background(), r, name, nil, "")
 }
 
 // ParseTargets checks the entire stream like ParseRecords, retaining only
@@ -317,11 +323,11 @@ func parseTargets(r io.Reader, name, pending string, ids ...string) ([]Finding, 
 	for _, id := range ids {
 		targets[session.SafeText(id)] = true
 	}
-	_, findings, _, err := parseRecords(r, name, targets, pending)
+	_, findings, _, err := parseRecords(context.Background(), r, name, targets, pending)
 	return findings, err
 }
 
-func parseRecords(r io.Reader, name string, targets map[string]bool, pending string) (*Provenance, []Finding, []Verdict, error) {
+func parseRecords(ctx context.Context, r io.Reader, name string, targets map[string]bool, pending string) (*Provenance, []Finding, []Verdict, error) {
 	var provenance *Provenance
 	provenanceLine := 0
 	var findings []Finding
@@ -368,7 +374,13 @@ func parseRecords(r io.Reader, name string, targets map[string]bool, pending str
 		return &probe.Finding
 	}
 	line := 0
-	for sc.Scan() {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		if !sc.Scan() {
+			break
+		}
 		line++
 		raw := sc.Bytes()
 		if len(bytes.TrimSpace(raw)) == 0 {

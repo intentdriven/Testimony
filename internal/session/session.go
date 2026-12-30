@@ -853,8 +853,8 @@ func ReadPlainJSONL[T any](path string) ([]T, error) {
 // ScanPlainJSONL reads an open source once, reusing a row for each nonblank
 // line. The callback gets the one-based record number and resets the row
 // for the next decode. The caller closes the source.
-func ScanPlainJSONL[T any](source *RecordSource, visit func(*T, int)) error {
-	_, err := decodeJSONL(context.Background(), source.File, source.before.Size(), true, func(row *T, n int, _, _ int64) { visit(row, n) })
+func ScanPlainJSONL[T any](ctx context.Context, source *RecordSource, visit func(*T, int)) error {
+	_, err := decodeJSONL(ctx, source.File, source.before.Size(), true, func(row *T, n int, _, _ int64) { visit(row, n) })
 	return err
 }
 
