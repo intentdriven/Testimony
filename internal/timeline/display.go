@@ -15,7 +15,7 @@ func (e Entry) DisplayText() string {
 	if e.Src != "event" || e.Payload["kind"] != TerminalOutputKind {
 		return text
 	}
-	return TerminalText(text)
+	return stripCSI(text)
 }
 
 // ForDisplay returns a read-only row for a model request. Evidence windows
@@ -35,9 +35,9 @@ func (e *Entry) ForDisplay() *Entry {
 	return &view
 }
 
-// TerminalText skips complete ANSI control sequences only. Both ESC [ and the C1
+// stripCSI skips complete ANSI control sequences only. Both ESC [ and the C1
 // CSI character introduce parameter bytes, intermediate bytes and a final byte.
-func TerminalText(s string) string {
+func stripCSI(s string) string {
 	if !strings.Contains(s, "\x1b[") && !strings.Contains(s, "\u009b") {
 		return s
 	}

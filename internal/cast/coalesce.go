@@ -60,12 +60,13 @@ type coalescer struct {
 	dropped    int // records whose text renders empty
 	measure    func(timeline.MergedEntry) (int, error)
 
-	open    bool
-	text    strings.Builder
-	enc     int   // JSON-encoded length of the pending text
-	budget  int   // encoded-text budget for the pending record
-	firstUS int64 // cast-clock microseconds at the start of the record
-	lastUS  int64 // cast-clock microseconds of the most recent event
+	continued bool // this piece follows a size split on the same terminal line
+	open      bool
+	text      strings.Builder
+	enc       int   // JSON-encoded length of the pending text
+	budget    int   // encoded-text budget for the pending record
+	firstUS   int64 // cast-clock microseconds at the start of the record
+	lastUS    int64 // cast-clock microseconds of the most recent event
 }
 
 // add appends one output event's runes to the pending record, closing and
@@ -74,7 +75,7 @@ func (c *coalescer) add(ev castEvent) error {
 	// Compare the original recording times. Rounding both ends to
 	// milliseconds first can split events only 249.999 ms apart.
 	if c.open && (ev.US-c.lastUS >= coalesceGapUS || ev.US-c.firstUS >= maxCoalesceSpanUS) {
-		if err := c.close(); err != nil {
+		if err := c.close(false); err != nil {
 			return err
 		}
 	}
@@ -104,7 +105,7 @@ func (c *coalescer) add(ev castEvent) error {
 		// still appended — and caught by close's measured check — rather than
 		// looping for ever on a record it can never open.
 		if c.enc > 0 && c.enc+n > c.budget {
-			if err := c.close(); err != nil {
+			if err := c.close(true); err != nil {
 				return err
 			}
 			if err := c.begin(ev.US); err != nil {
@@ -120,7 +121,7 @@ func (c *coalescer) add(ev castEvent) error {
 		// frames for one displayed line, and one record per frame would flood the
 		// stream.
 		if r == '\n' {
-			if err := c.close(); err != nil {
+			if err := c.close(false); err != nil {
 				return err
 			}
 		}
@@ -133,7 +134,7 @@ func (c *coalescer) flush() error {
 	if !c.open {
 		return nil
 	}
-	return c.close()
+	return c.close(false)
 }
 
 // begin opens a record at the cast-clock instant us and computes its encoded
@@ -169,19 +170,19 @@ func (c *coalescer) begin(us int64) error {
 	return nil
 }
 
-// close finishes the pending record.
-func (c *coalescer) close() error {
+// close finishes a record. A size split is the only boundary where
+// more bytes from this logical line follow in the next record.
+func (c *coalescer) close(more bool) error {
+	piece := more || c.continued
+	c.continued = more
 	text := c.text.String()
 	c.open = false
 	c.enc = 0
 	c.text.Reset()
-	// A record whose text renders empty — a blank line, a lone carriage return —
-	// is dropped and counted, so it does not become a timeline bullet showing
-	// only the word terminal_output. Presence is decided on the rendered form,
-	// the transcribe.mapSegments rule. The archived terminal.cast holds those
-	// bytes verbatim, which is what makes this a rendering decision rather than
-	// a loss of evidence.
-	if session.TextRendersEmpty(timeline.TerminalText(text)) {
+	// Only drop a complete blank line. Fragments can consist entirely
+	// of spaces or a final newline. Keep terminal escape sequences in the
+	// evidence, even when display cleanup hides an entire control sequence.
+	if !piece && session.TextRendersEmpty(text) {
 		c.dropped++
 		return nil
 	}
