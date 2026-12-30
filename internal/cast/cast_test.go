@@ -1008,15 +1008,15 @@ func TestOversizedEventSplits(t *testing.T) {
 	}
 }
 
-// TestImportedRecordsPassCheckInteraction runs every fixture's records through
+// TestImportedRecordsPassMergeValidation runs every fixture's records through
 // the guard merge applies, so import cannot persist a record merge refuses.
-func TestImportedRecordsPassCheckInteraction(t *testing.T) {
+func TestImportedRecordsPassMergeValidation(t *testing.T) {
 	for _, name := range []string{fixtureV2, fixtureV3, "v3-nots.cast"} {
 		t.Run(name, func(t *testing.T) {
 			dir := newSession(t, testT0)
 			mustRun(t, Options{SessionDir: dir, Cast: fixture(t, name)})
 			for i, line := range readLines(t, filepath.Join(dir, session.InteractionsFile)) {
-				if err := timeline.CheckInteraction([]byte(line), testT0); err != nil {
+				if _, err := timeline.DecodeInteraction([]byte(line), testT0); err != nil {
 					t.Errorf("record %d %v", i+1, err)
 				}
 			}

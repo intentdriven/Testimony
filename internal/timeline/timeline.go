@@ -565,20 +565,9 @@ func (r Interaction) Validate(t0EpochMS int64) error {
 	return nil
 }
 
-// CheckInteraction validates one interactions.jsonl record — a single JSON
-// object carrying the fields docs/reference/session-directory.md marks
-// required — against the same rules Merge enforces. It exists for the capture
-// write side: every reader refuses these records, so an endpoint that accepted
-// one would durably persist a line that later fails the whole session's merge.
-// t0EpochMS is the manifest anchor the session-relative bound is taken
-// against. The error is phrased to follow the word "interaction".
-func CheckInteraction(line []byte, t0EpochMS int64) error {
-	_, err := DecodeInteraction(line, t0EpochMS)
-	return err
-}
-
-// DecodeInteraction returns the validated record for capture callers that
-// also need its timeline representation.
+// DecodeInteraction checks one interactions.jsonl record against the
+// same required fields and session clock as Merge. The error is phrased
+// to follow the word "interaction".
 func DecodeInteraction(line []byte, t0EpochMS int64) (Interaction, error) {
 	var r rawInteraction
 	if err := json.Unmarshal(line, &r); err != nil {
