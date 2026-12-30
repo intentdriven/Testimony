@@ -1,5 +1,14 @@
 {
   "highlight": "Private usability testing",
+  "color": "#2445df",
+  "background": [
+    "#86f2f3",
+    "#ffcd8c",
+    "#0849ef",
+    "#3f68fc",
+    "#a892f7",
+    "#e86a99"
+  ],
   "footer": [
     {
       "label": "Tutorials",
