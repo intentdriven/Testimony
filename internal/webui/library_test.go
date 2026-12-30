@@ -466,3 +466,36 @@ func BenchmarkBrowserLibrary(b *testing.B) {
 		})
 	}
 }
+
+func TestBrowserReviewUsesVisibleIDsAndRecordsOriginals(t *testing.T) {
+	root := t.TempDir()
+	h := unlocked(t, webui.Options{Root: root}, host)
+	path := sampleSession(t, h)
+	file := filepath.Join(root, filepath.Base(path), session.FindingsFile)
+	const rawID = "F-\u200b001"
+	data := fmt.Sprintf("{\"id\":%q,\"t\":1,\"quote\":\"Save\"}\n", rawID) +
+		`{"id":"F-002","t":2,"quote":"Again"}` + "\n"
+	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first := fetch[workspace](t, h, "GET", path, "")
+	if len(first.Findings) != 2 || first.Findings[0].ID != "F-001" {
+		t.Fatal("the browser must receive the visible ID")
+	}
+	decide := func(view workspace, index int, verdict string) workspace {
+		t.Helper()
+		body := fmt.Sprintf(`{"revision":%q,"finding":%q,"verdict":%q}`, view.Revision, view.Findings[index].ID, verdict)
+		return fetch[workspace](t, h, "POST", path+"/review", body)
+	}
+	confirmed := decide(first, 0, "confirmed")
+	duplicate := decide(confirmed, 1, "duplicate-of-"+confirmed.Findings[0].ID)
+	current := fetch[workspace](t, h, "GET", path, "")
+	if current.Revision != duplicate.Revision || current.Findings[0].Status != "confirmed" ||
+		current.Findings[1].Status != "duplicate" || current.Findings[1].Of != "F-001" {
+		t.Error("displayed decisions do not match the latest review")
+	}
+	records, err := session.ReadJSONL[struct{ ID, Finding, Of string }](file)
+	if err != nil || len(records) != 4 || records[0].ID != rawID || records[2].Finding != rawID || records[3].Of != rawID {
+		t.Errorf("stored review must target the original IDs, error %v", err)
+	}
+}

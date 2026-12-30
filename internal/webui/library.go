@@ -306,13 +306,15 @@ func reviewStateContext(ctx context.Context, fs []analyze.Finding, vs []analyze.
 		status := statuses[f.ID]
 		f.Status = status.Value
 		// Project only the displayed values. The revision represents the
-		// original records, including the spelling of each evidence ID.
+		// original records. Match verdicts by the stored ID before using
+		// the same visible IDs that the CLI accepts for confirmation.
+		f.ID = session.SafeText(f.ID)
 		f.Quote = session.SafeText(f.Quote)
 		f.Evidence = slices.Clone(f.Evidence)
 		for i, id := range f.Evidence {
 			f.Evidence[i] = session.SafeText(id)
 		}
-		data.Findings = append(data.Findings, finding{f, status.Of, status.At})
+		data.Findings = append(data.Findings, finding{f, session.SafeText(status.Of), status.At})
 	}
 	return data
 }
