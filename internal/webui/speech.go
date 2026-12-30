@@ -93,7 +93,11 @@ func (l *library) transcribe(w http.ResponseWriter, r *http.Request, dir string,
 		return
 	}
 	if err != nil {
-		http.Error(w, "Could not transcribe. Check the recording, language and local model. Your audio is still saved.", 422)
+		message := evidenceLimitMessage(err)
+		if message == "" {
+			message = "Could not transcribe. Check the recording, language and local model."
+		}
+		http.Error(w, message+" Your audio is still saved.", http.StatusUnprocessableEntity)
 		return
 	}
 	sendJSON(w, map[string]int{"utterances": n})

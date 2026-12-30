@@ -461,3 +461,35 @@ func TestTranscribeBlockedSession(t *testing.T) {
 		t.Fatalf("same recording after unlock returned %d", code)
 	}
 }
+
+func TestTranscribeExplainsMergedRecordLimit(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("SPEECH_MARKER", marker)
+	h := speechLibraryAt(t, root, `: > "$SPEECH_MARKER"
+`+speechFixture)
+	path := create(t, h, `{"t0_epoch_ms":1000}`, map[string]string{"audio": strings.Repeat("\x00", 32000)})
+	dir := filepath.Join(root, filepath.Base(path))
+	row := `{"t":1400,"kind":"click","text":"` + strings.Repeat("a", session.MaxJSONLLine-48) + "\"}\n"
+	events := filepath.Join(dir, session.InteractionsFile)
+	if err := os.WriteFile(events, []byte(row), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := request(h, "POST", path+"/transcribe", "")
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "4 MiB") || strings.Contains(w.Body.String(), root) {
+		t.Errorf("transcription lacks safe timeline limit guidance, status %d", w.Code)
+	}
+	if err := os.Truncate(events, session.MaxJSONLBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	w = request(h, "POST", path+"/transcribe", "")
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "16 MiB") || strings.Contains(w.Body.String(), root) {
+		t.Errorf("transcription lacks safe input size guidance, status %d", w.Code)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Error("transcription should stop before launching the engine")
+	}
+	if session.HasFile(dir, session.TimelineFile) || session.HasFile(dir, session.TranscriptFile) || !session.HasFile(dir, session.AudioFile) {
+		t.Error("unexpected evidence after a failed merge")
+	}
+}

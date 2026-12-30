@@ -724,6 +724,13 @@ const MaxJSONLLine = 4 << 20 // 4 MiB
 // not bound it.
 const MaxJSONLBytes = 16 << 20 // 16 MiB
 
+// Report the affected limit separately from the diagnostic, which includes
+// the local filename and must not be sent to the browser.
+var (
+	ErrJSONLLineLimit = errors.New("JSONL line limit")
+	ErrJSONLFileLimit = errors.New("JSONL file limit")
+)
+
 // MaxAnswerBytes caps the untrusted model answer read at a validation boundary
 // (analyze.Ingest, drafttests.Ingest), mirroring the bounded reads elsewhere
 // (the demo server's 8 MiB body cap, the 4 MiB JSONL line cap). An answer is
@@ -821,7 +828,7 @@ func newLineScanner(r io.Reader, lineLimit, fileLimit, initial int) *bufio.Scann
 			lines++
 			total += n
 			if total > fileLimit {
-				return 0, nil, fmt.Errorf("exceeds %d bytes across %d lines; refusing to read", fileLimit, lines)
+				return 0, nil, fmt.Errorf("%w: exceeds %d bytes across %d lines; refusing to read", ErrJSONLFileLimit, fileLimit, lines)
 			}
 		}
 		return n, token, err
@@ -999,11 +1006,11 @@ func WriteJSONLRows[T any](path string, count int, next func() *T) error {
 				return err
 			}
 			if line.size > MaxJSONLLine {
-				return fmt.Errorf("%s: line %d of the output encodes to %d bytes, over the %d-byte JSONL line limit", path, i+1, line.size, MaxJSONLLine)
+				return fmt.Errorf("%s: line %d of the output encodes to %d bytes, over the %d-byte %w", path, i+1, line.size, MaxJSONLLine, ErrJSONLLineLimit)
 			}
 			total += line.size
 			if total > MaxJSONLBytes {
-				return fmt.Errorf("%s: output would be %d bytes across %d lines, over the %d-byte JSONL file limit ReadJSONL enforces; refusing to write a session no command could read back", path, total, i+1, MaxJSONLBytes)
+				return fmt.Errorf("%s: output would be %d bytes across %d lines, over the %d-byte %w ReadJSONL enforces; refusing to write a session no command could read back", path, total, i+1, MaxJSONLBytes, ErrJSONLFileLimit)
 			}
 		}
 		return w.Flush()

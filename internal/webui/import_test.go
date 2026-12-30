@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/intentdriven/Testimony/internal/session"
@@ -138,5 +139,47 @@ func TestIncompleteImportLeavesLibraryAlone(t *testing.T) {
 		if dirs, err := os.ReadDir(root); err != nil || len(dirs) != 0 {
 			t.Fatalf("invalid session published: %v %v", dirs, err)
 		}
+	}
+}
+
+func TestBrowserMergeExplainsEvidenceLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		size, count int
+		hint        string
+	}{
+		{"input row", session.MaxJSONLLine, 1, "4 MiB"},
+		{"encoded row", session.MaxJSONLLine - 48, 1, "4 MiB"},
+		{"combined timeline", session.MaxJSONLBytes/8 - 48, 8, "16 MiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			h := unlocked(t, webui.Options{Root: root}, host)
+			row := `{"t0":1,"text":"` + strings.Repeat("a", tc.size) + "\"}\n"
+			body := strings.Repeat(row, tc.count)
+			w := upload(t, h, `{"app":"Settings","t0_epoch_ms":1000}`, map[string]string{"transcript": body})
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), tc.hint) || strings.Contains(w.Body.String(), root) {
+				t.Errorf("import lacks safe %s limit guidance, status %d", tc.hint, w.Code)
+			}
+			if left, err := os.ReadDir(root); err != nil || len(left) != 0 {
+				t.Fatal("failed import left session data")
+			}
+			if tc.count == 1 {
+				dir := filepath.Join(root, "study")
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := session.SaveManifest(dir, session.Manifest{Session: "study", T0EpochMS: 1000}); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, session.TranscriptFile), []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+				w = request(h, "POST", "/api/sessions/study/merge", "")
+				if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), tc.hint) || session.HasFile(dir, session.TimelineFile) {
+					t.Errorf("manual merge lacks safe %s limit guidance, status %d", tc.hint, w.Code)
+				}
+			}
+		})
 	}
 }

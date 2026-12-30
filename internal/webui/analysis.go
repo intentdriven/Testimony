@@ -17,6 +17,10 @@ func (l *library) merge(w http.ResponseWriter, r *http.Request, dir string, m se
 		return
 	}
 	if _, _, err := timeline.MergeNew(dir); err != nil {
+		if message := evidenceLimitMessage(err); message != "" {
+			http.Error(w, message, http.StatusUnprocessableEntity)
+			return
+		}
 		if errors.Is(err, timeline.ErrOutput) {
 			http.Error(w, "Check that timeline.jsonl is writable in the session folder.", http.StatusUnprocessableEntity)
 			return

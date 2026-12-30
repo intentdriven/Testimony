@@ -35,6 +35,18 @@ type metadata struct {
 	Start       int64    `json:"t0_epoch_ms"`
 }
 
+// A valid input can grow when the timeline adds IDs and source fields.
+// Report the relevant limit without exposing the server's working path.
+func evidenceLimitMessage(err error) string {
+	switch {
+	case errors.Is(err, bufio.ErrTooLong), errors.Is(err, session.ErrJSONLLineLimit):
+		return "A JSONL record exceeds 4 MiB in the input or merged timeline. Shorten the largest record."
+	case errors.Is(err, session.ErrJSONLFileLimit):
+		return "Each JSONL file, including the merged timeline, must fit within 16 MiB. Use a shorter session."
+	}
+	return ""
+}
+
 func (l *library) create(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAudioBytes+maxVideoBytes+2*session.MaxJSONLBytes+(1<<20))
 	stage, err := os.MkdirTemp(l.opts.Root, ".import-")
@@ -69,7 +81,11 @@ func (l *library) create(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(files, session.TranscriptFile) || slices.Contains(files, session.InteractionsFile) {
 		speech, events, err := timeline.Merge(stage)
 		if err != nil || speech+events == 0 {
-			http.Error(w, "Cannot merge these files. Check that the transcript and interactions use Testimony JSONL with valid times.", 400)
+			message := evidenceLimitMessage(err)
+			if message == "" {
+				message = "Cannot merge these files. Check that the transcript and interactions use Testimony JSONL with valid times."
+			}
+			http.Error(w, message, http.StatusBadRequest)
 			return
 		}
 		files = append(files, session.TimelineFile)

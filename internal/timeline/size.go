@@ -56,7 +56,7 @@ func checkSize(t0 int64, utts []Utterance, groups ...[]Interaction) error {
 			return fmt.Errorf("utterance %d: %w", i+1, err)
 		}
 		if n > session.MaxJSONLLine {
-			return fmt.Errorf("utterance %d's timeline entry encodes to %d bytes, over the %d-byte JSONL line limit", i+1, n, session.MaxJSONLLine)
+			return fmt.Errorf("utterance %d's timeline entry encodes to %d bytes, over the %d-byte %w", i+1, n, session.MaxJSONLLine, session.ErrJSONLLineLimit)
 		}
 		total += n
 		if total > session.MaxJSONLBytes {
@@ -73,7 +73,7 @@ func checkSize(t0 int64, utts []Utterance, groups ...[]Interaction) error {
 			}
 			n += int(EventIDGrowth(nth))
 			if n > session.MaxJSONLLine {
-				return fmt.Errorf("interaction %d's timeline entry encodes to %d bytes, over the %d-byte JSONL line limit", nth, n, session.MaxJSONLLine)
+				return fmt.Errorf("interaction %d's timeline entry encodes to %d bytes, over the %d-byte %w", nth, n, session.MaxJSONLLine, session.ErrJSONLLineLimit)
 			}
 			total += n
 			if total > session.MaxJSONLBytes {
@@ -85,5 +85,5 @@ func checkSize(t0 int64, utts []Utterance, groups ...[]Interaction) error {
 }
 
 func timelineSizeError() error {
-	return fmt.Errorf("merged %s would exceed its %d-byte limit; use a shorter recording or start a fresh session", session.TimelineFile, session.MaxJSONLBytes)
+	return fmt.Errorf("merged %s would exceed its %d-byte %w; use a shorter recording or start a fresh session", session.TimelineFile, session.MaxJSONLBytes, session.ErrJSONLFileLimit)
 }

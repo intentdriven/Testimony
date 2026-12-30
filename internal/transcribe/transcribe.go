@@ -202,6 +202,10 @@ func run(ctx context.Context, opts Options, newOnly bool) (int, error) {
 		}
 		if newOnly {
 			if err := stageInputs(opts.SessionDir, dest, man); err != nil {
+				if errors.Is(err, session.ErrFileTooLarge) {
+					// Only the interactions and timeline are read while staging.
+					return 0, fmt.Errorf("%w: %w", session.ErrJSONLFileLimit, err)
+				}
 				return 0, err
 			}
 		}
