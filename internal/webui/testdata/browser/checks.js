@@ -1416,6 +1416,31 @@ async function exercise() {
     await waitFor(() => get('retry-library'), 'the private link reminder');
     check(/private link/.test(document.body.textContent), 'A locked tab needs a link from the terminal');
     check(!get('explore-sample'), 'A locked tab offered to change the library');
+    const toggle = get('show-library');
+    if (toggle && !toggle.disabled && !toggle.inert) toggle.click();
+    for (const id of ['record-session', 'import-session']) {
+      const control = get(id);
+      check(!control || control.disabled || control.closest('[inert],[hidden]'), 'Locked tab exposed ' + id);
+    }
+
+    // Supply a synthetic, empty library to check recovery in this tab.
+    // The actual server still rejects the placeholder credential.
+    const request = window.fetch;
+    const placeholder = 'x'.repeat(32);
+    window.fetch = (url, init) => {
+      if (url === '/api/sessions' && init?.headers.get('Authorization') === 'Bearer ' + placeholder) {
+        return Promise.resolve(Response.json({sessions: [], speech: {ready: false}}));
+      }
+      return request(url, init);
+    };
+    try {
+      location.hash = 'access=' + placeholder;
+      await waitFor(() => get('explore-sample'), 'a private link in a previously locked tab');
+      check(!location.hash, 'Private link stayed visible');
+      click('show-library');
+      check(!get('record-session').closest('[inert],[hidden]') && !get('record-session').disabled,
+        'Record unavailable after unlocking');
+    } finally { window.fetch = request; }
     return;
   }
   const compact = innerWidth < 711;

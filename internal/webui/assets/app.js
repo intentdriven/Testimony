@@ -135,7 +135,9 @@ sidebar.append(
   el('div', 'row library-title', el('h2', '', 'Sessions'), total, el('span', 'spacer'), refresh), warning, library,
   el('footer', '', setup)
 );
-app.replaceChildren(sidebar, dismiss, content);
+// A locked tab cannot save a recording. Mount the drawer and its
+// capture controls only after a successful library response.
+app.replaceChildren(content);
 document.body.append(messages);
 narrow.onchange = () => {
   closeDrawer();
@@ -226,7 +228,7 @@ function showDetails(s) {
 }
 
 function welcomeBar() {
-  return el('header', 'topbar row', brand(), el('span', 'spacer'), openLibrary, appearance);
+  return el('header', 'topbar row', brand(), el('span', 'spacer'), speech && openLibrary, appearance);
 }
 
 function welcome() {
@@ -304,6 +306,7 @@ async function reload(id, push = false, existingTicket) {
       if (push && previous === sessions) loadLibrary(data.sessions);
       return;
     }
+    if (!sidebar.isConnected) app.prepend(sidebar, dismiss);
     loadLibrary(data.sessions);
     // A manual setup check can finish while the library is loading.
     if (speech === previousSpeech) setSpeech(data.speech);
