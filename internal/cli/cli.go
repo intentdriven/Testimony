@@ -1146,28 +1146,33 @@ func describeProvenance(p analyze.Provenance) string {
 	return backend + ", model " + session.SafeText(p.Model)
 }
 
-// insideDir reports whether path lies inside dir (or is dir itself), comparing
-// absolute, symlink-resolved forms so a session reached through a symlinked
-// temp root and an -out written through the real one still compare equal. The
-// output file need not exist yet, so its parent is what is resolved.
+// insideDir compares directory identities. Symlink resolution alone can
+// leave different case or Unicode spellings of the same session on disk.
 func insideDir(dir, path string) (bool, error) {
-	root, err := filepath.Abs(dir)
+	root, err := os.Stat(dir)
 	if err != nil {
 		return false, err
-	}
-	if r, err := filepath.EvalSymlinks(root); err == nil {
-		root = r
 	}
 	target, err := filepath.Abs(path)
 	if err != nil {
 		return false, err
 	}
-	target = resolveExisting(target)
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false, nil
+	// The document or its immediate parent may not exist yet. Resolve
+	// links first so a link to a nested folder includes its real parents.
+	for current := resolveExisting(target); ; {
+		info, err := os.Stat(current)
+		if err == nil && os.SameFile(root, info) {
+			return true, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return false, nil
+		}
+		current = parent
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))), nil
 }
 
 // resolveExisting resolves the symlinks in the deepest existing ancestor of an
@@ -1457,6 +1462,9 @@ func resolveOutputSession(fs *flag.FlagSet, dir string, output *string, outside 
 	}
 	if out != "" && outside {
 		if inside, err := insideDir(dir, out); err != nil {
+			if manifestErr != nil {
+				return "", fail(manifestErr)
+			}
 			return "", usageErr(fmt.Errorf("%s: -out: %v", fs.Name(), err))
 		} else if inside {
 			return "", usageErr(fmt.Errorf("%s: -out must not be inside the session directory (the request names the repository's absolute path, and a session directory is an exchange unit)", fs.Name()))
