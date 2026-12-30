@@ -128,6 +128,31 @@ type ignoredMetadata struct{}
 
 func (*ignoredMetadata) UnmarshalJSON([]byte) error { return nil }
 
+// AnswerStrings limits a list inside a model answer. A rejected list
+// retains its count so other fields in the same record can still be checked.
+type AnswerStrings struct {
+	Limit     int
+	Values    []string
+	OverLimit int
+}
+
+func (s *AnswerStrings) UnmarshalJSON(data []byte) error {
+	s.Values, s.OverLimit = nil, 0
+	// Commas inside strings can only overestimate the count. For a
+	// potentially large list, count actual elements using a zero-size type.
+	if bytes.Count(data, []byte(",")) >= s.Limit {
+		var items []ignoredMetadata
+		if err := json.Unmarshal(data, &items); err != nil {
+			return err
+		}
+		if len(items) > s.Limit {
+			s.OverLimit = len(items)
+			return nil
+		}
+	}
+	return json.Unmarshal(data, &s.Values)
+}
+
 // DecodeAnswerRecord reads one element from ReadAnswer. Decode into the
 // closed schema first to bound the nesting and set of possible fields.
 // Check repeated keys separately because encoding/json keeps the last

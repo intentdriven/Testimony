@@ -94,12 +94,12 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 		errs    []error
 	)
 	for i, raw := range raws {
-		d, derr := decodeDraft(raw)
+		item, derr := decodeDraft(raw, i+1)
 		if derr != nil {
 			errs = append(errs, fmt.Errorf("draft #%d: %v", i+1, derr))
 			continue
 		}
-		decoded = append(decoded, positioned{draft: d, at: i + 1})
+		decoded = append(decoded, item)
 	}
 	errs = append(errs, validate(decoded, sources, man.Session)...)
 
@@ -178,16 +178,16 @@ func encodeDrafts(drafts []Draft, decoded []positioned) ([][]byte, []error) {
 // instead of to supply one. Everything else mirrors Draft, which is the shape
 // DisallowUnknownFields is closed against.
 type rawDraft struct {
-	ID             string   `json:"id"`
-	Finding        string   `json:"finding"`
-	Session        string   `json:"session"`
-	Title          string   `json:"title"`
-	Steps          []string `json:"steps"`
-	Expected       string   `json:"expected"`
-	Observed       string   `json:"observed"`
-	RationaleQuote string   `json:"rationale_quote"`
-	Severity       *int     `json:"severity"`
-	Status         string   `json:"status"`
+	ID             string                `json:"id"`
+	Finding        string                `json:"finding"`
+	Session        string                `json:"session"`
+	Title          string                `json:"title"`
+	Steps          session.AnswerStrings `json:"steps"`
+	Expected       string                `json:"expected"`
+	Observed       string                `json:"observed"`
+	RationaleQuote string                `json:"rationale_quote"`
+	Severity       *int                  `json:"severity"`
+	Status         string                `json:"status"`
 }
 
 // decodeDraft strictly decodes one draft element. DisallowUnknownFields closes
@@ -195,26 +195,27 @@ type rawDraft struct {
 // silently dropped. A missing "severity" is rejected here rather than in
 // validate, because by the time a draft reaches validate its unset severity is
 // indistinguishable from a stated 0 (see rawDraft).
-func decodeDraft(raw json.RawMessage) (Draft, error) {
+func decodeDraft(raw json.RawMessage, at int) (positioned, error) {
 	var rd rawDraft
+	rd.Steps.Limit = maxSteps
 	if err := session.DecodeAnswerRecord(raw, &rd); err != nil {
-		return Draft{}, err
+		return positioned{}, err
 	}
 	if rd.Severity == nil {
-		return Draft{}, fmt.Errorf("missing severity; a draft must restate its finding's severity")
+		return positioned{}, fmt.Errorf("missing severity; a draft must restate its finding's severity")
 	}
-	return Draft{
+	return positioned{at: at, excessSteps: rd.Steps.OverLimit, draft: Draft{
 		ID:             rd.ID,
 		Finding:        rd.Finding,
 		Session:        rd.Session,
 		Title:          rd.Title,
-		Steps:          rd.Steps,
+		Steps:          rd.Steps.Values,
 		Expected:       rd.Expected,
 		Observed:       rd.Observed,
 		RationaleQuote: rd.RationaleQuote,
 		Severity:       *rd.Severity,
 		Status:         rd.Status,
-	}, nil
+	}}, nil
 }
 
 // positioned pairs a decoded draft with at: its 1-based position in the answer
@@ -223,8 +224,9 @@ func decodeDraft(raw json.RawMessage) (Draft, error) {
 // lets an error say "draft #3" and mean the third draft in the answer, which is
 // the only index the operator can count to.
 type positioned struct {
-	draft Draft
-	at    int
+	draft       Draft
+	at          int
+	excessSteps int
 }
 
 // draftLabel names a draft in an error message: its own id when that id is
@@ -282,11 +284,10 @@ func validate(drafts []positioned, sources map[string]source, wantSession string
 			errs = append(errs, fmt.Errorf("%s: title is %d characters, exceeding the limit of %d", label, n, maxTitle))
 		}
 
-		if len(d.Steps) == 0 {
+		if p.excessSteps != 0 {
+			errs = append(errs, fmt.Errorf("%s: steps lists %d entries, exceeding the limit of %d", label, p.excessSteps, maxSteps))
+		} else if len(d.Steps) == 0 {
 			errs = append(errs, fmt.Errorf("%s: steps must be non-empty", label))
-		}
-		if len(d.Steps) > maxSteps {
-			errs = append(errs, fmt.Errorf("%s: steps lists %d entries, exceeding the limit of %d", label, len(d.Steps), maxSteps))
 		}
 		for i, s := range d.Steps {
 			if strings.TrimSpace(session.SafeText(s)) == "" {

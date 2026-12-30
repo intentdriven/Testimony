@@ -100,8 +100,9 @@ func indexTimeline(entries []timeline.Entry, positions map[string]int) timelineI
 // pairing is what lets an error say "finding #3" and mean the third finding in
 // the answer, which is the only index the operator can count to.
 type positioned struct {
-	finding Finding
-	at      int
+	finding        Finding
+	at             int
+	excessEvidence int
 }
 
 // findingLabel names a finding in an error message: its own id when that id is
@@ -162,11 +163,10 @@ func validate(findings []positioned, idx timelineIndex) []error {
 		var foreignQuoteID string
 		quote := session.SafeText(f.Quote)
 		emptyQuote := strings.TrimSpace(quote) == ""
-		if len(f.Evidence) == 0 {
+		if p.excessEvidence != 0 {
+			errs = append(errs, fmt.Errorf("%s: evidence lists %d ids, exceeding the limit of %d", label, p.excessEvidence, maxEvidence))
+		} else if len(f.Evidence) == 0 {
 			errs = append(errs, fmt.Errorf("%s: evidence must be non-empty", label))
-		}
-		if len(f.Evidence) > maxEvidence {
-			errs = append(errs, fmt.Errorf("%s: evidence lists %d ids, exceeding the limit of %d", label, len(f.Evidence), maxEvidence))
 		}
 		for _, id := range f.Evidence {
 			// Match against the SafeText form the index holds — the form the agent
@@ -215,7 +215,7 @@ func validate(findings []positioned, idx timelineIndex) []error {
 			errs = append(errs, fmt.Errorf("%s: quote must be non-empty", label))
 		} else if !matched && foreignQuoteID != "" {
 			errs = append(errs, fmt.Errorf("%s: quote matches speech %q, but analysis requires a spoken utt-* anchor. Give that utterance a unique ID such as utt-001 in %s, rerun testimony merge and update the citation", label, foreignQuoteID, session.TranscriptFile))
-		} else if !matched {
+		} else if !matched && p.excessEvidence == 0 {
 			errs = append(errs, fmt.Errorf("%s: quote is not a verbatim substring of any cited evidence utterance", label))
 		}
 

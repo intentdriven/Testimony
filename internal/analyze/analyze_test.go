@@ -862,6 +862,18 @@ func TestIngestRejectsOversizedAnswer(t *testing.T) {
 	}
 }
 
+func TestOversizedEvidenceRefusesWithoutPerIDWork(t *testing.T) {
+	dir := writeSession(t, timelineFixture)
+	raw := `[{"id":"F-001","t":22,"type":"bug","severity":0,"quote":"Save","evidence":[` + strings.Repeat(`"missing",`, 79) + `"missing"]}]`
+	_, err := Ingest(dir, strings.NewReader(raw), testProv)
+	if err == nil || !strings.Contains(err.Error(), "exceeding the limit") || !strings.Contains(err.Error(), "severity") {
+		t.Fatalf("missing evidence count or independent severity error: %v", err)
+	}
+	if strings.Contains(err.Error(), "evidence id") || strings.Contains(err.Error(), "not a verbatim") {
+		t.Fatalf("validated evidence after rejecting its size: %d bytes of errors", len(err.Error()))
+	}
+}
+
 // TestIngestRejectsOversizedEvidence is the findings-brick regression: a
 // finding whose evidence array is individually valid but enormous would
 // serialise to one findings.jsonl line larger than the downstream JSONL

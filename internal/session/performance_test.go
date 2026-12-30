@@ -100,6 +100,21 @@ func BenchmarkRejectAnswerRows(b *testing.B) {
 	}
 }
 
+func TestAnswerStringsCountBeforeMaterializing(t *testing.T) {
+	var list = AnswerStrings{Limit: 2}
+	large := []byte(`[` + strings.Repeat(`"x",`, 50000) + `"x"]`)
+	if err := json.Unmarshal(large, &list); err != nil || list.OverLimit != 50001 || list.Values != nil {
+		t.Fatalf("oversized list: %v, %d counted, %d retained", err, list.OverLimit, len(list.Values))
+	}
+	if err := json.Unmarshal([]byte(`["one, two, three","four"]`), &list); err != nil || list.OverLimit != 0 ||
+		!reflect.DeepEqual(list.Values, []string{"one, two, three", "four"}) {
+		t.Fatalf("commas in a valid list: %v, %+v", err, list)
+	}
+	if err := json.Unmarshal([]byte(`["x",3]`), &list); err == nil {
+		t.Error("accepted a non-string item")
+	}
+}
+
 func TestAnswerPreservesRecordsAcrossDecoderReads(t *testing.T) {
 	first := `{"id":"first"}`
 	last := `{"id":"` + strings.Repeat("x", 8192) + `"}`

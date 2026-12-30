@@ -168,12 +168,12 @@ func ingest(dir string, r io.Reader, prov Provenance, newOnly bool) ([]Finding, 
 		errs    []error
 	)
 	for i, raw := range raws {
-		f, derr := decodeFinding(raw)
+		item, derr := decodeFinding(raw, i+1)
 		if derr != nil {
 			errs = append(errs, fmt.Errorf("finding #%d: %v", i+1, derr))
 			continue
 		}
-		decoded = append(decoded, positioned{finding: f, at: i + 1})
+		decoded = append(decoded, item)
 	}
 	errs = append(errs, validate(decoded, idx)...)
 
@@ -275,15 +275,15 @@ func encodeFindings(findings []Finding, decoded []positioned, provLine []byte) (
 // one needing this. Everything else mirrors Finding, which is the shape
 // DisallowUnknownFields is closed against.
 type rawFinding struct {
-	ID       string   `json:"id"`
-	T        *float64 `json:"t"`
-	Type     string   `json:"type"`
-	Severity int      `json:"severity"`
-	Mode     string   `json:"mode,omitempty"`
-	Quote    string   `json:"quote"`
-	Evidence []string `json:"evidence"`
-	UI       *UI      `json:"ui,omitempty"`
-	Status   string   `json:"status"`
+	ID       string                `json:"id"`
+	T        *float64              `json:"t"`
+	Type     string                `json:"type"`
+	Severity int                   `json:"severity"`
+	Mode     string                `json:"mode,omitempty"`
+	Quote    string                `json:"quote"`
+	Evidence session.AnswerStrings `json:"evidence"`
+	UI       *UI                   `json:"ui,omitempty"`
+	Status   string                `json:"status"`
 }
 
 // decodeFinding strictly decodes one finding element. DisallowUnknownFields
@@ -292,23 +292,24 @@ type rawFinding struct {
 // "t" is rejected here rather than in validate, because by the time a finding
 // reaches validate its unset t is indistinguishable from an honest 0 (see
 // rawFinding).
-func decodeFinding(raw json.RawMessage) (Finding, error) {
+func decodeFinding(raw json.RawMessage, at int) (positioned, error) {
 	var rf rawFinding
+	rf.Evidence.Limit = maxEvidence
 	if err := session.DecodeAnswerRecord(raw, &rf); err != nil {
-		return Finding{}, err
+		return positioned{}, err
 	}
 	if rf.T == nil {
-		return Finding{}, fmt.Errorf("missing t; a finding must name the moment it is anchored to")
+		return positioned{}, fmt.Errorf("missing t; a finding must name the moment it is anchored to")
 	}
-	return Finding{
+	return positioned{at: at, excessEvidence: rf.Evidence.OverLimit, finding: Finding{
 		ID:       rf.ID,
 		T:        *rf.T,
 		Type:     rf.Type,
 		Severity: rf.Severity,
 		Mode:     rf.Mode,
 		Quote:    rf.Quote,
-		Evidence: rf.Evidence,
+		Evidence: rf.Evidence.Values,
 		UI:       rf.UI,
 		Status:   rf.Status,
-	}, nil
+	}}, nil
 }

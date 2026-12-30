@@ -46,6 +46,18 @@ func with(t *testing.T, field string, value any) string {
 
 func testsPath(dir string) string { return filepath.Join(dir, session.TestsFile) }
 
+func TestOversizedStepsRefuseWithoutPerStepWork(t *testing.T) {
+	dir := writeSession(t)
+	row := strings.Replace(with(t, "steps", make([]string, 40)), `"severity":3`, `"severity":0`, 1)
+	_, err := Ingest(dir, strings.NewReader(answer(row)))
+	if err == nil || !strings.Contains(err.Error(), "steps lists 40") || !strings.Contains(err.Error(), "severity") {
+		t.Fatalf("missing step count or independent severity error: %v", err)
+	}
+	if strings.Contains(err.Error(), "step 1 must") {
+		t.Fatalf("validated steps after rejecting their count: %d bytes of errors", len(err.Error()))
+	}
+}
+
 // TestIngestGood is the happy path: one clean draft validates, lands in
 // tests.jsonl, and is forced to "proposed" even though the answer claimed
 // "accepted" — a draft can never be born accepted, the same laundering
