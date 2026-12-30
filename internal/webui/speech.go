@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/intentdriven/Testimony/internal/session"
+	"github.com/intentdriven/Testimony/internal/timeline"
 	"github.com/intentdriven/Testimony/internal/transcribe"
 )
 
@@ -75,12 +76,20 @@ func (l *library) transcribe(w http.ResponseWriter, r *http.Request, dir string,
 		defer l.speech.Unlock()
 		return transcribe.NewTranscript(r.Context(), dir, model, l.opts.Language)
 	}()
+	if errors.Is(err, session.ErrSessionBusy) {
+		http.Error(w, "The session is busy. Wait for the current command to finish and try again.", http.StatusConflict)
+		return
+	}
 	if errors.Is(err, transcribe.ErrExistingEvidence) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
-	if errors.Is(err, transcribe.ErrTimelineOutput) {
-		http.Error(w, "Check that timeline.jsonl is writable in the session folder. Your audio is still saved.", http.StatusUnprocessableEntity)
+	if errors.Is(err, transcribe.ErrTranscriptOutput) || errors.Is(err, timeline.ErrOutput) {
+		name := session.TranscriptFile
+		if errors.Is(err, timeline.ErrOutput) {
+			name = session.TimelineFile
+		}
+		http.Error(w, "Check that "+name+" is writable in the session folder. Your audio is still saved.", http.StatusUnprocessableEntity)
 		return
 	}
 	if err != nil {

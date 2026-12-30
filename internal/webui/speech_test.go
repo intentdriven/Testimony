@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/intentdriven/Testimony/internal/session"
 	"github.com/intentdriven/Testimony/internal/timeline"
 	"github.com/intentdriven/Testimony/internal/webui"
 )
@@ -419,5 +420,44 @@ func TestImportWithAudioOffset(t *testing.T) {
 		if len(data.Timeline) == 0 || data.Timeline[0].T != 0.1+tc.offset {
 			t.Errorf("timeline %+v", data.Timeline)
 		}
+	}
+}
+
+func TestTranscribeBlockedSession(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("SPEECH_MARKER", marker)
+	h := speechLibraryAt(t, root, `: > "$SPEECH_MARKER"
+`+speechFixture)
+	path := create(t, h, `{"t0_epoch_ms":1000}`, map[string]string{"audio": strings.Repeat("\x00", 32000)})
+	dir := filepath.Join(root, filepath.Base(path))
+	submit := func() (int, string) {
+		w := request(h, "POST", path+"/transcribe", "")
+		return w.Code, w.Body.String()
+	}
+	lock, err := session.LockPipeline(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, msg := submit()
+	lock.Close()
+	if code != http.StatusConflict || !strings.Contains(msg, "busy") || strings.Contains(msg, root) {
+		t.Errorf("busy session has no retry guidance: %d", code)
+	}
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	code, msg = submit()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if code != http.StatusUnprocessableEntity || !strings.Contains(msg, session.TranscriptFile) || !strings.Contains(msg, "writable") || strings.Contains(msg, root) {
+		t.Errorf("blocked session has no safe folder guidance: %d", code)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) || session.HasFile(dir, session.TranscriptFile) {
+		t.Error("started recognition before the session was writable")
+	}
+	if code, _ := submit(); code != http.StatusOK {
+		t.Fatalf("same recording after unlock returned %d", code)
 	}
 }
