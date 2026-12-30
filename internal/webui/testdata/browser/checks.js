@@ -291,7 +291,7 @@ async function appearanceChecks(large) {
   await waitFor(() => get('entry-utt-004'), 'the previewed session');
   check(document.activeElement === get('session-details'), 'Opening the sample lost keyboard focus');
   const word = get('entry-utt-004');
-  check(word.innerText.includes('Hmmm. I clicked save and nothing happened') && word.querySelector('time').innerText === '00:22',
+  check(word.innerText.includes('I clicked save and nothing happened') && !word.innerText.includes('Hmmm') && word.querySelector('time').innerText === '00:22',
     'The sample invitation differs from the saved timeline');
   checkLayout('Session');
   checkHeader();
