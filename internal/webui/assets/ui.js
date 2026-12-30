@@ -206,7 +206,11 @@ export async function api(path, init) {
     if (err.name === 'AbortError') throw err;
     throw Error('Testimony is unavailable. Check that the command is still running and open its private link.');
   }
-  if (!response.ok) throw Error((await response.text()).trim() || 'Could not complete this action.');
+  if (!response.ok) {
+    const error = Error((await response.text()).trim() || 'Could not complete this action.');
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 

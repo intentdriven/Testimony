@@ -295,6 +295,7 @@ async function reload(id, push = false, existingTicket) {
   if (!speech) libraryStatus();
   const ticket = existingTicket || beginOpening({});
   const previous = sessions;
+  const previousSpeech = speech;
   try {
     const data = await api('sessions');
     if (ticket !== opening) {
@@ -304,7 +305,8 @@ async function reload(id, push = false, existingTicket) {
       return;
     }
     loadLibrary(data.sessions);
-    setSpeech(data.speech);
+    // A manual setup check can finish while the library is loading.
+    if (speech === previousSpeech) setSpeech(data.speech);
     warning.textContent = data.unreadable ? data.unreadable + ' session(s) could not be read.' : '';
     await openSession(push || sessions.has(id) ? id : data.sessions[0]?.id || '', push, push);
   } catch (e) {
@@ -488,12 +490,24 @@ function transcription(s, path, actions) {
     run.replaceWith(progress, cancel);
     if (focused) cancel.focus();
     let finished = false;
+    const requested = speech;
     try {
-      const route = speech.tiny ? '/transcribe?model=tiny.en' : '/transcribe';
+      const route = requested.tiny ? '/transcribe?model=tiny.en' : '/transcribe';
       const done = await api(path + route, {method: 'POST', signal: controller.signal});
       finished = true;
       notice(done.utterances === 1 ? 'Transcribed 1 speech segment.' : 'Transcribed ' + done.utterances + ' speech segments.');
     } catch (e) {
+      // A missing engine or model can make the last setup check stale.
+      // Keep a later choice made while the recording was being processed.
+      if (e.status === 503 && speech === requested) {
+        try {
+          const state = await api('speech', {signal: controller.signal});
+          if (speech === requested) {
+            setSpeech(state);
+            if (!cancel.isConnected) updateSpeechAction?.();
+          }
+        } catch { /* Keep the original transcription error. */ }
+      }
       notice(e.name === 'AbortError' ? 'Transcription canceled. Your recording is saved.' : e.message, true);
     } finally {
       // Settle the controls even if refreshing the session fails. Reopening

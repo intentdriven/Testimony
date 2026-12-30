@@ -933,6 +933,67 @@ async function recordAndSave(duration) {
   click('save-session');
 }
 
+async function speechReadiness() {
+  await saveMicrophoneRecording(300);
+  await waitFor(() => get('transcribe'), 'recording ready to transcribe');
+  const request = window.fetch;
+  const path = '/api/sessions/' + location.hash.slice(1);
+  const initial = await (await authorized('/api/speech')).json();
+  const missing = {...initial, ready: false, engineReady: false};
+  const tiny = {...initial, ready: false, modelReady: false, tinyReady: true};
+  let checks = 0, release, route;
+  const issues = [];
+  window.fetch = async (url, opts) => {
+    if (url === '/api/speech') {
+      checks++;
+      return Response.json(release ? tiny : missing);
+    }
+    if (url.startsWith(path + '/transcribe')) {
+      route = url;
+      return new Response('Engine unavailable', {status: release ? 409 : 503});
+    }
+    const response = await request(url, opts);
+    if (url === '/api/sessions') {
+      const data = await response.json();
+      await new Promise(resolve => { release = resolve; });
+      return Response.json({...data, speech: missing});
+    }
+    return response;
+  };
+  try {
+    const previous = get('seek');
+    click('transcribe');
+    await waitFor(() => get('seek') && get('seek') !== previous, 'session after failed recognition');
+    if (checks !== 1 || !get('setup') || !get('speech-setup').innerText.includes('Speech setup')) {
+      issues.push('Missing engine still offered Transcribe or skipped the readiness check');
+    }
+    const before = get('seek');
+    click('refresh');
+    await waitFor(() => release, 'a delayed library response');
+    click('speech-setup');
+    await waitFor(() => get('check-speech'), 'rechecking before refresh completes');
+    click('check-speech');
+    await waitFor(() => get('use-tiny'), 'a newly installed English model');
+    click('use-tiny');
+    await waitFor(() => !document.querySelector('dialog') && get('transcribe'), 'use the new model');
+    release();
+    await waitFor(() => get('seek') && get('seek') !== before, 'the old library response');
+    if (!get('transcribe')) issues.push('An older library response undid setup');
+    else {
+      const ready = get('seek');
+      click('transcribe');
+      await waitFor(() => get('seek') && get('seek') !== ready, 'handling busy transcription');
+      if (route !== path + '/transcribe?model=tiny.en' || checks !== 2) {
+        issues.push('A busy response changed the model or checked again');
+      }
+    }
+  } finally {
+    release?.();
+    window.fetch = request;
+  }
+  check(!issues.length, issues.join('. '));
+}
+
 async function checkSetupDuringTranscription() {
   await waitFor(() => get('transcribe'), 'recording for a setup change');
   const request = window.fetch;
@@ -1518,6 +1579,7 @@ async function exercise() {
   await waitFor(() => get('explore-sample'), 'the first session');
   if (location.search === '?large' || location.search === '?dark') return appearanceChecks(location.search === '?large');
   checkLayout('Initial view');
+  if (location.search === '?readiness') return speechReadiness();
   if (location.search === '?recognized') {
     await saveMicrophoneRecording(700);
     await checkSetupDuringTranscription();

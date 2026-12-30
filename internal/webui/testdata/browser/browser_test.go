@@ -67,6 +67,7 @@ printf '%s' '{"transcription":[{"offsets":{"from":100,"to":550},"text":"Change t
 		{"1320,826", model, "?scale"},
 		{"1160,760", model, "?navigation"},
 		{"960,740", model, "?recognized"},
+		{"1120,768", model, "?readiness"},
 		{"1200,800", model, "?dark"},
 		{"320,760", model, "?large"},
 		{"901,768", model, "?contrast"},
