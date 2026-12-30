@@ -112,7 +112,7 @@ entry and one aligned click. Their timelines and reports match the CLI
 output byte for byte. These results cannot account for the three
 [earlier timing observations](2026-12-29-installation-and-playback.md).
 
-The [model language mismatch](../../work/issues/open/iss-2612300016529006-a-local-tiny-english-model-overrides-an.md)
+The [model language mismatch](../../work/issues/resolved/iss-2612300016529006-a-local-tiny-english-model-overrides-an.md)
 and [logo clearance](2026-12-29-waveform-screening.md) remain open in the
 release preview at `3f2bd5b`. The review uses synthetic evidence and
 excludes physical microphone and screen permission prompts.
