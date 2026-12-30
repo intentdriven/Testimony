@@ -206,14 +206,14 @@ jobs:
           grep -q "derived: cast header timestamp" "$s/stderr.txt"
           grep -q "dropped 2 input (i) event(s)" "$s/stderr.txt"
           # Diagnostics stay off the stream a caller pipes.
-          ! grep -q "offset:" "$s/stdout.txt"
+          if grep -q "offset:" "$s/stdout.txt"; then exit 1; fi
           # The archive is the one place the byte-for-byte claim is made.
           cmp internal/cast/testdata/v2.cast "$s/terminal.cast"
           grep -q '"kind":"terminal_output"' "$s/interactions.jsonl"
           # The keystroke-echoed command is one record, not one per keystroke.
           grep -q 'ls --color' "$s/interactions.jsonl"
           # An input event must never reach the derived text.
-          ! grep -q '"text":"l"' "$s/interactions.jsonl"
+          if grep -q '"text":"l"' "$s/interactions.jsonl"; then exit 1; fi
           # A bare re-import reads the archived cast and rewrites the same bytes.
           cp "$s/interactions.jsonl" "$s/first.jsonl"
           ./testimony import -session "$s" > /dev/null 2>&1
