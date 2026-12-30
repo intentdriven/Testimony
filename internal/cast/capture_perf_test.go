@@ -286,7 +286,23 @@ func TestFirstImportReservesInteractionBuffer(t *testing.T) {
 	}
 }
 
-func repeatedOutput(b *testing.B, n int, text string) *coalescer {
+func TestRewriteDoesNotDecodeItsOwnRecords(t *testing.T) {
+	dir, dest := t.TempDir(), t.TempDir()
+	const count = 256
+	c := repeatedOutput(t, count, "row\r\n")
+	// The typed records are already in memory. A second JSON decode
+	// allocates a struct, time pointer, strings, and decoder state per row.
+	allocs := testing.AllocsPerRun(3, func() {
+		if _, err := c.rewriteInteractions(dir, dest, "sample.cast"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs > count*6 {
+		t.Fatalf("rewriting %d terminal events made %.0f allocations", count, allocs)
+	}
+}
+
+func repeatedOutput(b testing.TB, n int, text string) *coalescer {
 	b.Helper()
 	c := &coalescer{t0: testT0}
 	for i := 0; i < n; i++ {

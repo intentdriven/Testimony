@@ -536,23 +536,33 @@ func checkInteraction(r rawInteraction, t0EpochMS int64) (Interaction, error) {
 	if r.T == nil {
 		return Interaction{}, errors.New("is missing t; cannot place it on the session clock")
 	}
-	if *r.T <= 0 {
-		return Interaction{}, fmt.Errorf("has t %d; an epoch-millisecond time must be positive", *r.T)
-	}
-	if rel := float64(*r.T-t0EpochMS) / 1000.0; math.Abs(rel) > maxUtteranceSeconds {
-		return Interaction{}, fmt.Errorf("has t %d, a session-relative time of %gs that exceeds %g in magnitude", *r.T, rel, maxUtteranceSeconds)
-	}
-	if r.Kind == "" {
-		return Interaction{}, errors.New("is missing kind; an event must name what happened")
-	}
-	return Interaction{
+	rec := Interaction{
 		T:        *r.T,
 		Kind:     r.Kind,
 		Selector: r.Selector,
 		Text:     r.Text,
 		Value:    r.Value,
 		Route:    r.Route,
-	}, nil
+	}
+	if err := rec.Validate(t0EpochMS); err != nil {
+		return Interaction{}, err
+	}
+	return rec, nil
+}
+
+// Validate checks a typed event against the same clock and kind rules
+// used by the JSON reader. Only the reader can diagnose a missing field.
+func (r Interaction) Validate(t0EpochMS int64) error {
+	if r.T <= 0 {
+		return fmt.Errorf("has t %d; an epoch-millisecond time must be positive", r.T)
+	}
+	if rel := float64(r.T-t0EpochMS) / 1000.0; math.Abs(rel) > maxUtteranceSeconds {
+		return fmt.Errorf("has t %d, a session-relative time of %gs that exceeds %g in magnitude", r.T, rel, maxUtteranceSeconds)
+	}
+	if r.Kind == "" {
+		return errors.New("is missing kind; an event must name what happened")
+	}
+	return nil
 }
 
 // CheckInteraction validates one interactions.jsonl record — a single JSON

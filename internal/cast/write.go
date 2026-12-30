@@ -37,17 +37,16 @@ func (c *coalescer) rewriteInteractions(dir, dest, castName string) (replaced in
 	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(false) // match session.WriteJSONL
 	for i, rec := range c.records {
+		if err := rec.Validate(c.t0); err != nil {
+			return 0, fmt.Errorf("record %d %v", i+1, err)
+		}
 		start := buf.Len()
 		if err := enc.Encode(rec); err != nil {
 			return 0, fmt.Errorf("record %d: %w", i+1, err)
 		}
-		// Validate the exact bytes about to be written against merge's rules.
-		line := buf.Bytes()[start : buf.Len()-1] // omit Encode's newline
-		if err := timeline.CheckInteraction(line, c.t0); err != nil {
-			return 0, fmt.Errorf("record %d %v", i+1, err)
-		}
-		if len(line)+1 > session.MaxJSONLLine {
-			return 0, fmt.Errorf("record %d encodes to %d bytes, over the %d-byte JSONL line limit", i+1, len(line)+1, session.MaxJSONLLine)
+		// Measure the actual bytes including Encode's newline.
+		if size := buf.Len() - start; size > session.MaxJSONLLine {
+			return 0, fmt.Errorf("record %d encodes to %d bytes, over the %d-byte JSONL line limit", i+1, size, session.MaxJSONLLine)
 		}
 	}
 	if buf.Len() > session.MaxJSONLBytes {
