@@ -175,20 +175,27 @@ function loadLibrary(summaries) {
 
 function renderLibrary() {
   const term = search.value.toLowerCase().trim();
-  const matches = [];
+  const matches = new Set();
   for (const {item, text} of sessions.values()) {
-    if (text.includes(term)) matches.push(item);
+    if (text.includes(term)) matches.add(item);
   }
-  total.textContent = matches.length;
-  // Match order always follows the most recent library response.
-  if (matches.length && matches.length === library.childElementCount &&
-      matches.every((item, i) => library.children[i] === item)) return;
-  // A refresh may finish after the reviewer has tabbed into the list.
-  const focused = library.contains(document.activeElement) ? document.activeElement.title : '';
-  library.replaceChildren();
-  for (const item of matches) library.append(item);
-  if (!matches.length) library.append(el('p', 'small none', term ? 'No matching sessions' : 'Your saved sessions appear here.'));
-  if (focused) sessions.get(focused)?.item.focus();
+  total.textContent = matches.size;
+  // Keep matching buttons connected while typing. A refresh can also
+  // remove, replace, or reorder sessions after the reviewer tabs in.
+  const active = document.activeElement;
+  const focused = library.contains(active) ? active.title : '';
+  for (let item = library.lastElementChild; item;) {
+    const previous = item.previousElementSibling;
+    if (!matches.has(item)) item.remove();
+    item = previous;
+  }
+  let next = library.firstElementChild;
+  for (const item of matches) {
+    if (item === next) next = item.nextElementSibling;
+    else library.insertBefore(item, next);
+  }
+  if (!matches.size) library.append(el('p', 'small none', term ? 'No matching sessions' : 'Your saved sessions appear here.'));
+  if (focused && document.activeElement !== active) sessions.get(focused)?.item.focus();
 }
 
 function setSpeech(state, tiny = speech?.tiny) {

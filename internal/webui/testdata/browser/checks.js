@@ -1984,8 +1984,16 @@ async function exercise() {
       expected.every(id => get('open-' + id)), 'Unexpected session results for ' + JSON.stringify(term));
   }
   const savedButton = get('open-' + id);
+  const list = savedButton.parentElement;
+  const order = Array.from(list.children);
+  const changes = new MutationObserver(() => {});
+  changes.observe(list, {childList: true});
   searchLibrary('  RECORDING ', [id]);
   searchLibrary('p1', [id, sampleID]);
+  const detached = changes.takeRecords().some(change => Array.from(change.removedNodes).includes(savedButton));
+  changes.disconnect();
+  check(!detached && order.every((item, i) => list.children[i] === item),
+    'Filtering detached a matching session or changed its order');
   searchLibrary('no such session', []);
   searchLibrary('', [id, sampleID]);
   check(get('open-' + id) === savedButton && savedButton.getAttribute('aria-current') === 'page',
