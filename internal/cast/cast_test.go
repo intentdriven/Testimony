@@ -175,7 +175,8 @@ func TestRunImportsFixture(t *testing.T) {
 	}
 	for _, want := range []string{
 		"offset: -2.00s (derived: cast header timestamp − manifest t0 (whole seconds, ±1s))",
-		"dropped 2 input (i) event(s) from the timeline. The original input remains in terminal.cast and the complete ZIP.",
+		"dropped 2 input (i) event(s) from the timeline.",
+		"The original input remains in terminal.cast and the complete ZIP.",
 		// Ordered by code — m, r, x — not by the formatted string, whose leading
 		// count would sort "10 resize" above "2 exit".
 		"dropped 3 other event(s): 1 marker (m), 1 resize (r), 1 exit (x)",
@@ -950,6 +951,22 @@ func TestInputEventsDropped(t *testing.T) {
 	}
 }
 
+func TestFailedImportDoesNotClaimKeystrokesWereArchived(t *testing.T) {
+	dir := newSession(t, testT0)
+	cast := writeCast(t, `{"version":2}`, `[0,"i","input-only"]`)
+	var log bytes.Buffer
+	_, err := Run(Options{SessionDir: dir, Cast: cast, Log: &log})
+	if err == nil || !strings.Contains(err.Error(), "holds no output events") {
+		t.Fatalf("expected input-only rejection: %v", err)
+	}
+	if !strings.Contains(log.String(), "1 input (i) event") || strings.Contains(log.String(), "remains in terminal.cast") {
+		t.Error("diagnostic must count input but must not claim it was archived")
+	}
+	if _, err := os.Stat(filepath.Join(dir, session.TerminalCastFile)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected archive after a failed import: %v", err)
+	}
+}
+
 // TestOversizedEventSplits is criterion 7 at the package boundary.
 func TestOversizedEventSplits(t *testing.T) {
 	dir := newSession(t, testT0)
@@ -1261,7 +1278,7 @@ func TestInputCountSurvivesTheTallyBound(t *testing.T) {
 		fmt.Sprintf(`[%d,"o","real output\r\n"]`, maxDropCodes+2),
 	)
 	_, log := mustRun(t, Options{SessionDir: dir, Cast: writeCast(t, lines...)})
-	if want := "dropped 2 input (i) event(s) from the timeline. The original input remains in terminal.cast and the complete ZIP."; !strings.Contains(log, want) {
+	if want := "dropped 2 input (i) event(s) from the timeline."; !strings.Contains(log, want) || !strings.Contains(log, "The original input remains in terminal.cast and the complete ZIP.") {
 		t.Errorf("want %q on stderr, got %q", want, log)
 	}
 }

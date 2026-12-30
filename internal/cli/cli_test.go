@@ -1154,7 +1154,8 @@ func TestImportDiagnosticsStayOffStdout(t *testing.T) {
 	}
 	for _, want := range []string{
 		"offset: -2.00s (derived: cast header timestamp − manifest t0 (whole seconds, ±1s))",
-		"dropped 1 input (i) event(s) from the timeline. The original input remains in terminal.cast and the complete ZIP.",
+		"dropped 1 input (i) event(s) from the timeline.",
+		"The original input remains in terminal.cast and the complete ZIP.",
 		"dropped 1 other event(s): 1 resize (r)",
 	} {
 		if !strings.Contains(stderr, want) {

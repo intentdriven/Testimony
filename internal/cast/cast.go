@@ -204,6 +204,9 @@ func Run(opts Options) (int, error) {
 			return 0, fmt.Errorf("publish import: %w", err)
 		}
 	}
+	if drops.input > 0 {
+		fmt.Fprintln(opts.Log, "The original input remains in terminal.cast and the complete ZIP.")
+	}
 	if replaced > 0 {
 		fmt.Fprintf(opts.Log, "replaced %d %s record(s) from an earlier import\n", replaced, OutputKind)
 	}
@@ -359,7 +362,7 @@ func (d *dropTally) add(code string) {
 // decision, and the count tells an operator their recorder captured keystrokes.
 func (d *dropTally) report(log io.Writer, blank int) {
 	if d.input > 0 {
-		fmt.Fprintf(log, "dropped %d input (i) event(s) from the timeline. The original input remains in terminal.cast and the complete ZIP.\n", d.input)
+		fmt.Fprintf(log, "dropped %d input (i) event(s) from the timeline.\n", d.input)
 	}
 	// Ordered by code, so the line is deterministic whatever order the map
 	// iterates in — and ordered by the thing the operator reads it by, rather
