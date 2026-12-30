@@ -1441,8 +1441,15 @@ async function exercise() {
     // The actual server still rejects the placeholder credential.
     const request = window.fetch;
     const placeholder = 'x'.repeat(32);
+    const mistyped = 'y'.repeat(32);
+    let reads = 0, refused = 0;
     window.fetch = (url, init) => {
+      if (init?.headers.get('Authorization') === 'Bearer ' + mistyped) {
+        refused++;
+        return Promise.resolve(new Response('Open the full private link.', {status: 401}));
+      }
       if (url === '/api/sessions' && init?.headers.get('Authorization') === 'Bearer ' + placeholder) {
+        reads++;
         return Promise.resolve(Response.json({sessions: [], speech: {ready: false}}));
       }
       return request(url, init);
@@ -1454,6 +1461,12 @@ async function exercise() {
       click('show-library');
       check(!get('record-session').closest('[inert],[hidden]') && !get('record-session').disabled,
         'Record unavailable after unlocking');
+      location.hash = 'access=' + mistyped;
+      await waitFor(() => refused && !location.hash, 'refusal of a mistyped link');
+      click('refresh');
+      await waitFor(() => reads > 1 || refused > 1, 'refresh after a mistyped link');
+      check(reads > 1 && sessionStorage.getItem('testimony.access') === placeholder,
+        'A rejected private link replaced working tab access');
     } finally { window.fetch = request; }
     return;
   }

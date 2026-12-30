@@ -546,7 +546,10 @@ async function openAddress(initial = false) {
     if (await unlockTab() || initial || !speech) return reload(idFromHash());
     return openSession(idFromHash());
   } catch {
-    libraryStatus('Open the full private link from the terminal running Testimony.');
+    const message = 'Open the full private link from the terminal running Testimony.';
+    if (!speech) return libraryStatus(message);
+    if (selected) history.replaceState(null, '', '#' + encodeURIComponent(selected));
+    notice(message, true);
   }
 }
 

@@ -158,25 +158,27 @@ const tabKey = 'testimony.access';
 // Fragments never reach the HTTP server. Remove the launch credential
 // before routing to a session, even if storage or the exchange fails.
 export async function unlockTab() {
-  const link = /^#(access|launch)=(.*)$/.exec(location.hash);
-  if (!link) {
-    if (!access) {
-      try { access = sessionStorage.getItem(tabKey) || ''; } catch { /* Memory only. */ }
-    }
-    return false;
+  if (!access) {
+    try { access = sessionStorage.getItem(tabKey) || ''; } catch { /* Memory only. */ }
   }
+  const link = /^#(access|launch)=(.*)$/.exec(location.hash);
+  if (!link) return false;
   history.replaceState(null, '', location.pathname + location.search);
   let key = link[2];
-  if (/^[A-Za-z0-9_-]{32,43}$/.test(key)) {
-    if (link[1] === 'launch') {
-      const response = await localFetch('unlock', {method: 'POST'}, key);
-      key = response.ok ? (await response.json()).access : '';
-    }
-    if (key) {
-      access = key;
-      try { sessionStorage.setItem(tabKey, key); } catch { /* Memory only. */ }
-    }
+  if (!/^[A-Za-z0-9_-]{32,43}$/.test(key)) throw Error('Invalid private link');
+  if (link[1] === 'launch') {
+    const response = await localFetch('unlock', {method: 'POST'}, key);
+    if (!response.ok) throw Error('Expired launch link');
+    key = (await response.json()).access;
+  } else if (access && key !== access) {
+    // A pasted link must not invalidate an ongoing recording. Only a
+    // replacement needs a separate check, without listing any sessions.
+    const response = await localFetch('speech', {method: 'HEAD'}, key);
+    if (!response.ok) throw Error('Invalid private link');
   }
+  if (!key) throw Error('Missing tab access');
+  access = key;
+  try { sessionStorage.setItem(tabKey, key); } catch { /* Memory only. */ }
   return true;
 }
 
