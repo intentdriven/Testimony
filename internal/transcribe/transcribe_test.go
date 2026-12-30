@@ -1933,6 +1933,16 @@ func TestResolveModelGuidanceFailsClosedOnHTTPError(t *testing.T) {
 	}
 }
 
+func TestModelCommandsUseOnlySimpleNames(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, name := range []string{"two words", "model$VAR", "model;value", "model'quote", "model\nsecond"} {
+		if _, err := resolveModel(name); err == nil || strings.Contains(err.Error(), "curl ") ||
+			strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "-model") {
+			t.Errorf("unsafe model name %q received a command or lacked file guidance", name)
+		}
+	}
+}
+
 // TestWriteOffsetSidecarFailurePreservesPrior pins the atomic sidecar write.
 // The previous truncating write (O_TRUNC, then write) destroyed the prior
 // sidecar's bytes the moment the open succeeded, so a write that failed after

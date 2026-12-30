@@ -195,5 +195,12 @@ func resolveModel(model string) (string, error) {
 	if emptyPath != "" {
 		return "", empty(emptyPath)
 	}
+	// A cached file can have any name. Only interpolate a simple model
+	// identifier into a shell command someone may copy from the terminal.
+	if model == "" || len(model) > 128 || strings.IndexFunc(model, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_')
+	}) >= 0 {
+		return "", fmt.Errorf("whisper.cpp model %.128q not found. Pass an existing ggml file path via -model", model)
+	}
 	return "", fmt.Errorf("whisper.cpp model %q not found: not a file path, and %s is absent from ~/.cache/whisper.cpp, ~/.cache/whisper, ~/.local/share/whisper.cpp, and ~/models — download it, e.g.\n  curl -fL --create-dirs -o ~/.cache/whisper.cpp/%s https://huggingface.co/ggerganov/whisper.cpp/resolve/main/%s\nor pass an existing ggml file path via -model", model, name, name, name)
 }
