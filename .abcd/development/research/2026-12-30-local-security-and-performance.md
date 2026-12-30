@@ -69,6 +69,40 @@ and succeeds in all six candidate cases. Separate completed requests
 give identical analysis, reports, and ZIP contents for the sample,
 a fresh recording, and a long timeline where applicable.
 
+## Playback, review, and export checks
+
+The range from `3f2bd5b` to `dca416a` adds eight resolved bugs and four
+technical debt records. The combined register for this review contains
+112 resolutions, including 79 bugs. Each comparison below isolates the
+corresponding change on the same computer.
+
+| Operation | Control | Candidate | Method |
+| --- | ---: | ---: | --- |
+| [Filter 1,500 sessions to 1,484 and back](../../work/issues/resolved/iss-2612300242596438-filtering-a-1-500-session-library-down.md) | 23.1 ms | 1.1 ms | Nine trials including layout |
+| [Filter 900 findings to 891 and back](../../work/issues/resolved/iss-2612300306351376-the-findings-filter-removes-and-rebuilds.md) | 75.5 ms | 2.1 ms | Seven trials including layout |
+| [Repaint 24,000 utterances on a 566-pixel track](../../work/issues/resolved/iss-2612300315543140-the-timeline-paints-24-000-rounded.md) | 20.4 ms | 2.5 ms | Nine trials with canvas readback |
+| [Check a ZIP with 48,000 timeline rows](../../work/issues/resolved/iss-2612300327027078-checking-a-complete-zip-before-download.md) | 92.45 ms | 72.25 ms | Eight pairs in alternating order |
+| Peak resident memory during that ZIP check | 34.9 MiB | 16.4 MiB | Same pairs, one process per measurement |
+
+Times and memory figures are medians. A finding that stays visible
+through a filter change keeps its selected duplicate target. The speech
+track paints 555 marks and keeps every utterance searchable. A
+[recording with no initial duration](../../work/issues/resolved/iss-2612300321059444-a-screen-recording-reports-an-unknown.md)
+reports 5.299 seconds during playback. The clip ends at that point, inside
+the requested 2.1 to 7.4 second interval.
+
+The ZIP check scans the timeline without formatting Markdown. Fifteen
+cases give matching status codes for the check and the download, including
+a malformed last row, an oversized line, and a changed inventory. The
+sample, recording-only session, and long timeline give byte-identical
+reports and ZIPs across the two builds.
+
+The CLI saves exactly 67,108,864 bytes for each of the test request,
+mapping request, rendered plan, and issue draft fixtures. Adding a single
+byte leaves the existing file unchanged and sends no partial document to
+standard output. The four JSON examples from the analysis, test drafting,
+and mapping guides complete a separate review using the sample evidence.
+
 ## Limits of the evidence
 
 Two independent profiles transcribe a 7.39-second synthetic clip with
