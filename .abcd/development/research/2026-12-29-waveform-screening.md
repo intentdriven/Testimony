@@ -2,7 +2,7 @@
 
 ## Result
 
-The [open question](../../work/issues/open/iss-2612291534481051-the-five-bar-audio-mark-has-close-visual.md) concerns the five-bar icon. The comparison identifies close visual matches in speech software. No identical design appears in the material inspected. There is no clearance finding.
+The [open question](../../work/issues/wontfix/iss-2612291534481051-the-five-bar-audio-mark-has-close-visual.md) concerns the five-bar icon. The comparison identifies close visual matches in speech software. No identical design appears in the material inspected. There is no clearance finding.
 
 ## Comparison
 
