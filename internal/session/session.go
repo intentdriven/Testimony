@@ -314,9 +314,8 @@ func OpenFileNoFollowReadSize(path string) (*os.File, int64, error) {
 // ErrFileTooLarge means ReadFileNoFollow refused a file over the given limit.
 var ErrFileTooLarge = errors.New("file exceeds read limit")
 
-// ReadFileNoFollow reads at most limit bytes from a regular file. Reserve
-// space for ReadFrom's EOF probe using the size from the open descriptor.
-// Reading one byte past the cap still detects growth after the size check.
+// ReadFileNoFollow reads at most limit bytes from a regular file. One extra
+// byte suffices to detect a file that grows after the size check.
 func ReadFileNoFollow(path string, limit int) ([]byte, error) {
 	f, size, err := OpenFileNoFollowReadSize(path)
 	if err != nil {
@@ -326,15 +325,27 @@ func ReadFileNoFollow(path string, limit int) ([]byte, error) {
 	if size > int64(limit) {
 		return nil, ErrFileTooLarge
 	}
-	var b bytes.Buffer
-	b.Grow(int(size) + bytes.MinRead)
-	if _, err := b.ReadFrom(io.LimitReader(f, int64(limit)+1)); err != nil {
-		return nil, err
+	data := make([]byte, 0, int(size)+1)
+	for {
+		data = slices.Grow(data, 1)
+		space := data[len(data):cap(data)]
+		// Add the probe byte only when the remaining limit is smaller
+		// than the available space. The limit itself can be MaxInt.
+		if remaining := limit - len(data); remaining < len(space) {
+			space = space[:remaining+1]
+		}
+		n, err := f.Read(space)
+		data = data[:len(data)+n]
+		if len(data) > limit {
+			return nil, ErrFileTooLarge
+		}
+		if err == io.EOF {
+			return data, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	if b.Len() > limit {
-		return nil, ErrFileTooLarge
-	}
-	return b.Bytes(), nil
 }
 
 // WriteFileNoFollow is os.WriteFile that refuses to follow a symlink at path

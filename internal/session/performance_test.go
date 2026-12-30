@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -453,4 +454,29 @@ func BenchmarkSessionIO(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestReadFileNoFollowUsesOnlyOneProbeByte(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ManifestFile)
+	for _, size := range []int{0, 87, 512, 4097} {
+		content := bytes.Repeat([]byte("a"), size)
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadFileNoFollow(path, size)
+		if err != nil || !bytes.Equal(got, content) {
+			t.Fatalf("%d-byte read: %v, got %d bytes", size, err, len(got))
+		}
+		if cap(got) > size+1 {
+			t.Errorf("reserved %d bytes for %d-byte file and a one-byte probe", cap(got), size)
+		}
+		if got, err := ReadFileNoFollow(path, math.MaxInt); err != nil || !bytes.Equal(got, content) {
+			t.Fatalf("read with largest limit: %v", err)
+		}
+		if size > 0 {
+			if _, err := ReadFileNoFollow(path, size-1); err != ErrFileTooLarge {
+				t.Fatalf("oversize read: %v", err)
+			}
+		}
+	}
 }
