@@ -531,10 +531,15 @@ mkdir "$INSTALL_DIR"
 if [ "$2" = existing ]; then
     echo existing > "$INSTALL_DIR/ffprobe"
     chmod +x "$INSTALL_DIR/ffprobe"
+elif [ "$2" = ffmpeg ] || [ "$2" = ffprobe ]; then
+    mkdir "$INSTALL_DIR/$2"
 fi
 fetch() { :; }
 tar() { :; }
-install() { echo supplied > "$4"; chmod +x "$4"; }
+install() {
+    if [ -d "$4" ]; then echo supplied > "$4/nested"
+    else echo supplied > "$4"; chmod +x "$4"; fi
+}
 install_evermeet_tool() { install -m 0755 "$1" "$INSTALL_DIR/$1"; }
 dep_ffmpeg
 EOF
@@ -544,6 +549,17 @@ for plat in darwin_amd64 linux_arm64; do
             || fail "$plat optional media setup"
         grep -qx supplied "$plat-$expected/ffmpeg" || fail "$plat missing converter"
         grep -qx "$expected" "$plat-$expected/ffprobe" || fail "$plat failed to keep $expected ffprobe"
+    done
+    for name in ffmpeg ffprobe; do
+        PATH="$work/detached-bin" /bin/sh media-pair.sh "$plat" "$name" >log 2>errors \
+            || fail "$plat optional $name conflict stopped installation"
+        test ! -e "$plat-$name/$name/nested" || fail "$plat wrote into a directory named $name"
+        grep -q "skipping $name" errors || fail "$plat did not explain the $name conflict"
+        if [ "$name" = ffmpeg ]; then
+            if grep -q 'Installed: .*ffmpeg' log; then fail "$plat reported unusable ffmpeg"; fi
+        else
+            grep -qx supplied "$plat-$name/ffmpeg" || fail "$plat skipped the available converter"
+        fi
     done
 done
 

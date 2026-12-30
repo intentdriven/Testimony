@@ -463,7 +463,17 @@ install_evermeet_tool() {
         || { err "could not install $tool into $INSTALL_DIR; skipping $tool"; return 1; }
 }
 
+# install treats a directory destination as a request to create a file
+# inside it. Never replace an unrelated file or follow a dangling link.
+media_destination_free() {
+    if [ -e "$INSTALL_DIR/$1" ] || [ -L "$INSTALL_DIR/$1" ]; then
+        err "$INSTALL_DIR/$1 is occupied; skipping $1"
+        return 1
+    fi
+}
+
 install_ffmpeg_local() {
+    media_destination_free ffmpeg || return 0
     tmp2=$(mktemp -d "$tmp/testimony-ffmpeg.XXXXXX") \
         || { err "cannot create temporary directory, skipping ffmpeg"; return 0; }
     # Reuse the platform and architecture selected for the Testimony archive.
@@ -485,7 +495,7 @@ install_ffmpeg_local() {
             # Best-effort: ffmpeg itself already succeeded above, so a failure
             # here only loses offset derivation, not the conversion this
             # function exists to provide.
-            if ! media_installed ffprobe; then
+            if ! media_installed ffprobe && media_destination_free ffprobe; then
                 install_evermeet_tool ffprobe \
                     || err "ffprobe unavailable; offset derivation for transcribe -audio will fall back to 0"
             fi
@@ -514,7 +524,7 @@ install_ffmpeg_local() {
             # ffmpeg itself already succeeded above, so a failure here only
             # loses offset derivation, not the conversion this function exists
             # to provide.
-            if ! media_installed ffprobe; then
+            if ! media_installed ffprobe && media_destination_free ffprobe; then
                 install -m 0755 "$tmp2"/ffmpeg-*-static/ffprobe "$INSTALL_DIR/ffprobe" \
                     || err "could not install ffprobe into $INSTALL_DIR; offset derivation for transcribe -audio will fall back to 0"
             fi
