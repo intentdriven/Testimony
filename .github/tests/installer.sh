@@ -591,7 +591,22 @@ PATH="$work/detached-bin" /bin/sh "$installer" --yes --dir local-tools >log 2>er
 test ! -s errors || fail "retried dependency downloads during an upgrade"
 grep -q 'ffmpeg: already installed' log || fail "missed local ffmpeg"
 grep -q 'ASR: whisperx already installed' log || fail "missed local whisperx"
+grep -iq 'browser.*whisper.cpp' log || fail "no browser engine guidance alongside whisperx"
 grep -q 'ffprobe.*recording' log || fail "missing recording timestamp guidance without ffprobe"
+
+# An interactive user needs to know which engine supports the browser
+# before choosing between two installations. Stub the answers and tools.
+sed '/^main "\$@"/d' "$installer" > speech-choice.sh
+cat >> speech-choice.sh <<'EOF'
+INSTALL_DIR="$PWD/unused"
+local_bin=""
+brew() { :; }
+choose() { echo skip; }
+dep_asr
+EOF
+PATH="$work/detached-bin" /bin/sh speech-choice.sh >log 2>errors || fail "unable to choose an engine"
+grep -iq 'whisperx .*CLI' log || fail "WhisperX choice lacks CLI scope"
+grep -iq 'whisper.cpp .*browser' log || fail "whisper.cpp choice lacks browser guidance"
 
 # The speech engine's tool directory need not match Testimony's.
 mkdir uv-bin

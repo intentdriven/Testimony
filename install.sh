@@ -555,11 +555,12 @@ dep_asr() {
     fi
     say ""
     say "'testimony transcribe' needs one local ASR engine:"
-    say "  whisperx    — word-level timestamps (preferred; Python, installs user-local via uv)"
+    say "  whisperx    — CLI only, word-level timestamps (Python via uv)"
     if have brew; then
-        say "  whisper.cpp — segment-level (Homebrew; also needs a ggml model file)"
+        say "  whisper.cpp — browser and CLI, segment-level timestamps (Homebrew and a model file)"
         c=$(choose "Install" "whisperx" "whisper.cpp")
     else
+        say "  For browser transcription, set up whisper.cpp separately."
         c=$(choose "Install (no Homebrew found)" "whisperx" "whisperx")
     fi
     case "$c" in
@@ -700,6 +701,7 @@ main() {
     if [ -n "$browser" ]; then
         say "Open your local session library in a browser"
         say "  $testimony_cmd $browser$root_flag"
+        say "For browser transcription, open Speech setup to check whisper.cpp and its model."
         say ""
     fi
     if lists_command sample; then

@@ -46,7 +46,10 @@ sh install.sh --no-deps   # binary only
 ```
 
 Use `sh install.sh --yes` to accept the default choices for optional
-tools without prompting.
+tools without prompting. If no speech engine is available, this selects
+WhisperX for the CLI. For browser transcription, choose whisper.cpp or
+follow [Speech setup](use-the-local-interface.md#transcribe-on-this-computer)
+in the browser. The offline sample needs neither engine.
 On Apple Silicon, choose Homebrew for native ffmpeg or put native
 `ffmpeg` and `ffprobe` executables on your PATH. The installer offers the
 [Intel-only local build](https://evermeet.cx/ffmpeg/apple-silicon-arm)
