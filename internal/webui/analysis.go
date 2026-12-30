@@ -17,6 +17,10 @@ func (l *library) merge(w http.ResponseWriter, r *http.Request, dir string, m se
 		return
 	}
 	if _, _, err := timeline.MergeNew(dir); err != nil {
+		if errors.Is(err, timeline.ErrOutput) {
+			http.Error(w, "Check that timeline.jsonl is writable in the session folder.", http.StatusUnprocessableEntity)
+			return
+		}
 		http.Error(w, "Could not build a new timeline. Check the files and refresh when recording is finished.", 409)
 		return
 	}

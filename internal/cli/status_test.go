@@ -578,6 +578,59 @@ func TestStatusRefusesProposalsFromAnotherSession(t *testing.T) {
 	}
 }
 
+func TestStatusChecksBlockedDestinations(t *testing.T) {
+	for _, tc := range []struct{ command, destination, input string }{
+		{"report", session.ReportFile, session.TimelineFile},
+		{"merge", session.TimelineFile, session.TranscriptFile},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			dir := miniSession(t)
+			if tc.command == "merge" {
+				if err := os.WriteFile(filepath.Join(dir, session.TranscriptFile), []byte(`{"id":"utt-001","t0":1,"t1":2,"text":"Hello"}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				// The edit must be visibly newer even on coarse clocks.
+				at := time.Now().Add(-time.Minute)
+				if err := os.Chtimes(filepath.Join(dir, session.TimelineFile), at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(dir, tc.destination)
+			if tc.command == "report" {
+				if err := os.WriteFile(path, []byte("prior report"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(path, 0400); err != nil {
+				t.Fatal(err)
+			}
+			initial, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, out, msg := runStatusCommand(t, "status", "-session", dir)
+			if code != 0 || msg != "" || strings.Contains(out, "  Run ") || !strings.Contains(out, tc.destination) || !strings.Contains(out, "write access") {
+				t.Errorf("status offers blocked output: %d, %q, %q", code, out, msg)
+			}
+			for _, line := range strings.Split(out, "\n") {
+				if len(line) > 40 {
+					t.Errorf("summary exceeds 40 columns: %q", line)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, tc.input), []byte("broken row"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, msg = runStatusCommand(t, tc.command, "-session", dir)
+			if code != 1 || out != "" || !strings.Contains(msg, tc.destination) || !strings.Contains(msg, "read-only") {
+				t.Errorf("did not check output before decoding evidence: %d, %q, %q", code, out, msg)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != string(initial) {
+				t.Errorf("%s changed: %v", tc.destination, err)
+			}
+		})
+	}
+}
+
 func TestReportRefusesActiveMerge(t *testing.T) {
 	dir := miniSession(t)
 	lock, err := session.LockPipeline(dir)
@@ -588,5 +641,76 @@ func TestReportRefusesActiveMerge(t *testing.T) {
 	code, out, msg := runStatusCommand(t, "report", "-session", dir)
 	if code != 1 || out != "" || !strings.Contains(msg, "busy") || session.HasFile(dir, session.ReportFile) {
 		t.Fatalf("reported a session while evidence was changing: %d, %q, %q", code, out, msg)
+	}
+}
+
+func TestStatusChecksSessionDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		command, destination string
+		existing             bool
+	}{
+		{"report", session.ReportFile, false},
+		{"report", session.ReportFile, true},
+		{"merge", session.TimelineFile, false},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			dir := manifestOnlySession(t)
+			if err := os.WriteFile(filepath.Join(dir, session.TranscriptFile), []byte(`{"id":"utt-001","t0":1,"t1":2,"text":"Hello"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.command == "report" {
+				if code, _, msg := runStatusCommand(t, "merge", "-session", dir); code != 0 {
+					t.Fatal(msg)
+				}
+			}
+			if tc.existing {
+				if err := os.WriteFile(filepath.Join(dir, tc.destination), []byte("prior"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(dir, 0555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(dir, 0700); err != nil {
+					t.Error(err)
+				}
+			})
+			code, out, msg := runStatusCommand(t, "status", "-session", dir)
+			if code != 0 || msg != "" || strings.Contains(out, "  Run ") || !strings.Contains(out, "write access") || !strings.Contains(out, tc.destination) {
+				t.Errorf("status offers blocked output: %d, %q, %q", code, out, msg)
+			}
+			if _, err := session.CheckOutput(filepath.Join(dir, tc.destination)); err == nil {
+				t.Error("preflight missed a read-only folder")
+			}
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			code, out, msg = runStatusCommand(t, "status", "-session", dir)
+			if code != 0 || msg != "" || !strings.Contains(out, "  Run ") || !strings.Contains(out, " "+tc.command+" -session ") {
+				t.Errorf("status after restoring access: %d, %q, %q", code, out, msg)
+			}
+		})
+	}
+}
+
+func TestStatusChecksTranscriptDestination(t *testing.T) {
+	dir := manifestOnlySession(t)
+	if err := os.WriteFile(filepath.Join(dir, session.AudioFile), []byte("audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, session.TranscriptFile), nil, 0400); err != nil {
+		t.Fatal(err)
+	}
+	code, out, msg := runStatusCommand(t, "status", "-session", dir)
+	if code != 0 || msg != "" || strings.Contains(out, "  Run ") || !strings.Contains(out, "write access") || !strings.Contains(out, session.TranscriptFile) {
+		t.Errorf("status offers blocked transcription: %d, %q, %q", code, out, msg)
+	}
+	if err := os.Chmod(filepath.Join(dir, session.TranscriptFile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, msg = runStatusCommand(t, "status", "-session", dir)
+	if code != 0 || msg != "" || !strings.Contains(out, " transcribe -session ") {
+		t.Errorf("status after restoring access: %d, %q, %q", code, out, msg)
 	}
 }

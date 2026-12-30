@@ -170,6 +170,21 @@ func (v terminalView) sessionSummary(dir string) (string, error) {
 		}
 		fmt.Fprintf(&b, "\n  %s\n", note)
 		action = next
+		var output string
+		switch action {
+		case "transcribe":
+			output = session.TranscriptFile
+		case "merge":
+			output = session.TimelineFile
+		case "report":
+			output = session.ReportFile
+		}
+		if output != "" {
+			if _, err := session.OutputInfo(filepath.Join(dir, output)); err != nil {
+				fmt.Fprintf(&b, "  Check write access to\n    %s and its folder\n", output)
+				return b.String(), nil
+			}
+		}
 	}
 	cmd := followUpCommand(false) + " " + action
 	if dir != "." && !strings.HasSuffix(action, " --help") {

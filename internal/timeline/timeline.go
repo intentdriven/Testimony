@@ -711,6 +711,17 @@ func checkUtterance(path string, r rawUtterance, n int, seen map[string]int) (Ut
 	}, nil
 }
 
+// ErrOutput identifies an unusable timeline destination before merging
+// evidence or running speech recognition.
+var ErrOutput = errors.New("write timeline")
+
+func CheckDestination(dir string) error {
+	if _, err := session.CheckOutput(filepath.Join(dir, session.TimelineFile)); err != nil {
+		return fmt.Errorf("%w: %w", ErrOutput, err)
+	}
+	return nil
+}
+
 // Merge reads manifest, transcript and interactions from dir, writes
 // timeline.jsonl, and returns the number of speech and event entries.
 func Merge(dir string) (speech, events int, err error) {
@@ -738,6 +749,9 @@ func merge(dir string, newOnly bool) (speech, events int, err error) {
 		if _, err := os.Lstat(timelinePath); !errors.Is(err, fs.ErrNotExist) {
 			return 0, 0, fmt.Errorf("cannot create timeline: %s already exists or cannot be read", session.TimelineFile)
 		}
+	}
+	if err := CheckDestination(dir); err != nil {
+		return 0, 0, err
 	}
 	utts, ints, err := readInputs(dir, man)
 	if err != nil {

@@ -418,10 +418,22 @@ func LockPipeline(dir string) (*os.File, error) {
 	return f, nil
 }
 
-// CheckOutput checks whether a session file may be replaced, without
-// truncating it. A missing destination returns nil. A directory-level rename
-// must respect a read-only recording just as a direct write does.
-func CheckOutput(path string) (os.FileInfo, error) {
+// OutputInfo checks permissions without writing, so status can use it too.
+// A replacement needs room for a temporary file in the same directory,
+// even when the destination already exists and is writable.
+func OutputInfo(path string) (os.FileInfo, error) {
+	const write, search = 2, 1 // POSIX access modes
+	dir := filepath.Dir(path)
+	parent, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if parent.Mode().Perm()&0o222 == 0 {
+		return nil, fmt.Errorf("refusing to write %s: its folder is read-only", path)
+	}
+	if err := syscall.Access(dir, write|search); err != nil {
+		return nil, fmt.Errorf("cannot stage %s in its folder: %w", path, err)
+	}
 	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -437,6 +449,19 @@ func CheckOutput(path string) (os.FileInfo, error) {
 	}
 	if fi.Mode().Perm()&0o222 == 0 {
 		return nil, fmt.Errorf("refusing to write %s: it is read-only", path)
+	}
+	if err := syscall.Access(path, write); err != nil {
+		return nil, fmt.Errorf("cannot write %s: %w", path, err)
+	}
+	return fi, nil
+}
+
+// CheckOutput checks replacement access without truncating the file.
+// A missing destination returns nil. The writer repeats this check.
+func CheckOutput(path string) (os.FileInfo, error) {
+	fi, err := OutputInfo(path)
+	if err != nil || fi == nil {
+		return fi, err
 	}
 	f, err := OpenFileNoFollow(path, os.O_WRONLY, 0)
 	if err != nil {

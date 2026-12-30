@@ -163,3 +163,39 @@ func TestBusyFindingsUpload(t *testing.T) {
 		t.Fatalf("same answer after unlock returned %d", got)
 	}
 }
+
+func TestFirstMergeChecksOutputBeforeReadingEvidence(t *testing.T) {
+	root := t.TempDir()
+	lock, err := session.Create(root, time.UnixMilli(2000), session.Manifest{App: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := lock.Name()
+	lock.Close()
+	in := filepath.Join(dir, session.TranscriptFile)
+	if err := os.WriteFile(in, []byte("broken row"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := unlocked(t, webui.Options{Root: root}, host)
+	path := "/api/sessions/" + filepath.Base(dir) + "/merge"
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	w := request(h, "POST", path, "")
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	msg := w.Body.String()
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(msg, session.TimelineFile) || !strings.Contains(msg, "writable") || strings.Contains(msg, root) || session.HasFile(dir, session.TimelineFile) {
+		t.Errorf("blocked merge lacks output guidance: %d", w.Code)
+	}
+	if err := os.WriteFile(in, []byte(`{"id":"utt-001","t0":1,"t1":2,"text":"Save."}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(h, "POST", path, ""); got.Code != http.StatusOK {
+		t.Fatalf("merge after restoring access: %d", got.Code)
+	}
+	if got := request(h, "POST", path, ""); got.Code != http.StatusConflict {
+		t.Fatalf("stale merge: %d", got.Code)
+	}
+}

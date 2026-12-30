@@ -175,8 +175,10 @@ available inputs. Keep a copy of any independent edits before merging.
 
 Without a non-empty timeline, audio awaiting a transcript leads to
 `transcribe`, and transcript or interaction records lead to `merge`.
-An empty session points to transcription help. A busy session or a read
-error exits with status 1.
+An empty session points to transcription help. If permissions block
+writing the transcript, timeline, or report, `status` asks you to check
+write access to the file and its folder. It creates no files. A busy
+session or a read error exits with status 1.
 
 In a terminal, the start screen and `testimony open` show a three-line
 logo. `testimony --help` and `testimony status` use a one-line version.
