@@ -240,6 +240,9 @@ finding and any verdicts. `testimony review`, `testimony review findings`
 and the browser append verdicts. They preserve the original findings and
 earlier verdicts.
 
+Use the same version of Testimony to import and review findings.
+The v0.4.0 reader counts the provenance line as an extra unverified finding.
+
 The three answer types use the same input rules. An answer contains a
 non-empty array on its own or an object with a `findings`, `tests` or
 `refs` array as appropriate. An optional `rubric` names a recognised

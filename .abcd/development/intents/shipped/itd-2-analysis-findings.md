@@ -1,6 +1,7 @@
 ---
 id: itd-2
 impact: additive
+shipped_in: v0.2.0
 slug: analysis-findings
 spec_id: spc-2
 severity: major

@@ -1,6 +1,7 @@
 ---
 id: itd-1
 impact: additive
+shipped_in: v0.2.0
 slug: record-command
 spec_id: spc-1
 severity: major
