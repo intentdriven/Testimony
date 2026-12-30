@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Local change comparison against d48237e, 28 December 2026"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/cli/getting_started_test.go"
+found_at: "internal/analyze/ingest.go"
 remedy: "Give the runnable merge command only when the input is missing."
 resolution: "Give the runnable merge command only when the input is missing. Covered by `TestReportMissingTimelineGivesRunnableHint`, `TestMergeHintForMissingTimelineOnly`."
 impact: fix

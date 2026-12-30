@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Reliability review, 27 December 2026, item 14"
 origin: researcher-authored
 production_mode: hand-written
-found_at: ".github/tests/installer.sh"
+found_at: "install.sh"
 remedy: "Test shell instructions in a fresh process after changing directory."
 resolution: "Offline fixtures execute the printed PATH command in a new shell. They cover relative directories, spaces, apostrophes, an earlier installation and an explicit destination without a home directory. Checked by `.github/tests/installer.sh`."
 impact: fix

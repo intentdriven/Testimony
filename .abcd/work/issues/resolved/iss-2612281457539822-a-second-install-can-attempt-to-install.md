@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Installation and local interface review, 28 December 2026"
 origin: researcher-authored
 production_mode: hand-written
-found_at: ".github/tests/installer.sh"
+found_at: "install.sh"
 remedy: "Look for existing optional tools and include separate tool directories in the shell advice."
 resolution: "The custom tool directory fixture performs two installations and checks the returned command both times."
 impact: fix

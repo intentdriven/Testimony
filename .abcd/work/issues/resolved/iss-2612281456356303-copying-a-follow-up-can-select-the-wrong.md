@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Local change comparison against d48237e, 28 December 2026"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/cli/getting_started_test.go"
+found_at: "internal/record/record.go"
 remedy: "Preserve the invoked command and quote each path as a single argument."
 resolution: "Preserve the invoked command and quote each path as a single argument. Covered by `TestSampleUsesInvokedCommand`, `TestSampleCommandsHandleLeadingDash`, `TestFollowUpUsesExactExecutableWithUnprintablePath`."
 impact: fix

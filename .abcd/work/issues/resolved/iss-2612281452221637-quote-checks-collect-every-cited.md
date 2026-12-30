@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 30"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/analyze/performance_test.go"
+found_at: "internal/analyze/validate.go"
 remedy: "Match in place while checking all IDs."
 resolution: "The recorded comparison measures 5 → 0 allocations for 64 citations. Evidence from `BenchmarkValidateCitedQuote`."
 impact: fix

@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 33"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/session/performance_test.go"
+found_at: "internal/session/session.go"
 remedy: "Use a printable ASCII check, preserve permitted newlines in place and start escaping only at the first trigger."
 resolution: "The recorded comparison measures 2,241 → 173 ns per plain sample, 640 → 0 B inline and 992 → 0 B multiline. Evidence from `BenchmarkSessionText`, `TestPlainTextDoesNotNeedScratchStorage`."
 impact: fix

@@ -11,7 +11,7 @@ production_mode: hand-written
 found_at: "internal/webui/testdata/browser/browser_test.go"
 remedy: "Report the process failure, the latest fixed request checkpoint and any completed page assertion. Keep all time limits and test failures."
 resolution: "A loopback fixture posts a failed check and exits with status 23. It reproduces the lost assertion before the change. The harness reports both the assertion and exit status with the result checkpoint after the change."
-impact: fix
+impact: internal
 resolved_by:
   intent: "itd-2612281446379396"
   spec: "spc-2612281448080445"

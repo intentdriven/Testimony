@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 3"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/demo/capture_perf_test.go"
+found_at: "internal/demo/demo.go"
 remedy: "The handler reuses the embedded bytes and sends only headers for HEAD."
 resolution: "The recorded comparison measures 9,760 → 32 B. Evidence from `BenchmarkDemoPage`, `TestPageHeadSendsOnlyMetadata`."
 impact: fix

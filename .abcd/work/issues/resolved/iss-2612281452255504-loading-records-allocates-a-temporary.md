@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 36"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/session/performance_test.go"
+found_at: "internal/session/session.go"
 remedy: "Decode into the result, bound growth and size scanner buffers to the workload."
 resolution: "The recorded comparison measures 4,612,569 → 2,761,173 B per 8,192 rows, 66,016 → 4,576 B for a short decision check. Evidence from `BenchmarkSessionIO/Read`, `BenchmarkSessionIO/ShortFile`, `TestReadJSONLSkewedRecordSizes`."
 impact: fix

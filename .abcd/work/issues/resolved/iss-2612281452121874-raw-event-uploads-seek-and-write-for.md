@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 2"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/demo/capture_perf_test.go"
+found_at: "internal/demo/demo.go"
 remedy: "One append covers a validated batch and preserves complete lines on a short write."
 resolution: "The recorded comparison measures 512 seeks and writes → 1 of each. Evidence from `TestBatchAppendsOnce`."
 impact: fix

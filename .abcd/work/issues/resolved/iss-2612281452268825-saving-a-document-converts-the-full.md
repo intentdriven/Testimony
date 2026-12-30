@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 40"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/cli/performance_test.go"
+found_at: "internal/cli/cli.go"
 remedy: "Write the string through the same atomic staging path."
 resolution: "The recorded comparison measures 886,971 → 2,191 B for an 864 KiB document. Evidence from `BenchmarkWriteDocumentFile`."
 impact: fix

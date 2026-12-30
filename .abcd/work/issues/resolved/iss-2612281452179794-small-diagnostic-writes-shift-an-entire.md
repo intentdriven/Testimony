@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 15"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/tail/buffer_test.go"
+found_at: "internal/record/proc.go"
 remedy: "A shared circular buffer keeps the latest 8 KiB."
 resolution: "The recorded comparison measures 301.828 → 8.031 µs per 4,096 writes. Evidence from `BenchmarkDiagnosticLines`, `TestIncrementalWrites`."
 impact: fix

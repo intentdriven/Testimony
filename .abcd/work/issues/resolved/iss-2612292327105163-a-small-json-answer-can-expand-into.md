@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Local security and performance review"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/session/answer.go"
+found_at: "internal/analyze/ingest.go"
 remedy: "Stop decoding bare and wrapped answer arrays at the three-digit ID limit. Keep the file byte and trailing-data checks."
 resolution: "The common decoder rejects a 1,001st row in bare and wrapped answers. The boundary tests and a CLI check confirm an existing file survives rejection."
 impact: fix

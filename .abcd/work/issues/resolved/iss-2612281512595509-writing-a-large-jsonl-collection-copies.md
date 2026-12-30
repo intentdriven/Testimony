@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "First-run performance review, 27 December 2026, additional measurements"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/session/performance_test.go"
+found_at: "internal/session/session.go"
 remedy: "Encode each typed element by address while keeping one JSON line per item."
 resolution: "TestWriteJSONLDoesNotCopyEveryRow and BenchmarkSessionIO/WriteMany cover 8,192 rows. The first-run review records a change from 8,217 allocations to 24."
 impact: fix

@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 38"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/session/performance_test.go"
+found_at: "internal/analyze/ingest.go"
 remedy: "Decode records individually and consume metadata without retaining it."
 resolution: "The recorded comparison measures 392,704 → 265,736 B for 1,024 records, 2,086,648 → 1,750,752 B for long metadata. Evidence from `BenchmarkSessionIO/ReadAnswer`, `BenchmarkSessionIO/Metadata`."
 impact: fix

@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Reliability review, 27 December 2026, item 2"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/session/records_test.go"
+found_at: "internal/analyze/ingest.go"
 remedy: "Reopen a replaced path under the current lock and give readers a stable snapshot."
 resolution: "An open reader retains its snapshot. Both writers check the locked file against the current path before inspecting decisions. Checked by `TestCommitRecordsPreservesOpenReaderSnapshot`, `TestRecordWritersReopenAfterWaitingForReplacement`."
 impact: fix

@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Installation and local interface review, 28 December 2026"
 origin: researcher-authored
 production_mode: hand-written
-found_at: ".github/tests/installer.sh"
+found_at: "install.sh"
 remedy: "Keep helper failures separate from the main executable installation."
 resolution: "The simulated full temporary directory checks both optional warnings and runs the installed version afterwards."
 impact: fix

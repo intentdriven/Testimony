@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 21"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/report/performance_test.go"
+found_at: "internal/report/report.go"
 remedy: "Append fields directly to the report."
 resolution: "The recorded comparison measures 10,333,110 → 8,153,059 B per 256 events with 4,000-byte values. Evidence from `BenchmarkReportEventFields`."
 impact: fix

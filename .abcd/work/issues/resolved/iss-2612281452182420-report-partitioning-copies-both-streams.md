@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Performance review, 27 December 2026, item 20"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/report/performance_test.go"
+found_at: "internal/report/report.go"
 remedy: "Index events by pointer and match each speech entry as it renders."
 resolution: "The recorded comparison measures 11,002,770 → 9,577,810 B per 8,192 entries. Evidence from `BenchmarkReportPartition`."
 impact: fix

@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Independent comparison of local changes, 28 December 2026"
 origin: researcher-authored
 production_mode: hand-written
-found_at: ".github/tests/installer.sh"
+found_at: "install.sh"
 remedy: "Use the controlling terminal for questions and explain the default action when it is unavailable."
 resolution: "The offline detached-shell fixture checks completion without a controlling terminal."
 impact: fix

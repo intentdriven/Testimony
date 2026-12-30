@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Local change comparison against d48237e, 28 December 2026"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/cli/getting_started_test.go"
+found_at: "internal/cli/cli.go"
 remedy: "Report the location of saved work and keep the unsuccessful delivery status."
 resolution: "Report the location of saved work and keep the unsuccessful delivery status. Covered by `TestFailedConfirmationReportsSavedWork`."
 impact: fix

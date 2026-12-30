@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Local change comparison against d48237e, 28 December 2026"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/record/status_test.go"
+found_at: "internal/record/record.go"
 remedy: "Check the startup display before capture, finalise active children on later failures and preserve diagnostics."
 resolution: "Check the startup display before capture, finalise active children on later failures and preserve diagnostics. Covered by `TestRunStartupStatusFailure`, `TestRunStatusFailureFinalizesCapture`, `TestAudioRosterWriteFailurePreventsCapture`."
 impact: fix

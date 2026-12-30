@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "Local change comparison against d48237e, 28 December 2026"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/transcribe/sink_test.go"
+found_at: "internal/transcribe/ffmpeg.go"
 remedy: "Bound the duration, pipe drain and retained metadata of the probe."
 resolution: "Bound the duration, pipe drain and retained metadata of the probe. Covered by `TestDeriveOffsetTimesOut`, `TestDeriveOffsetBoundsProbeOutput`."
 impact: fix

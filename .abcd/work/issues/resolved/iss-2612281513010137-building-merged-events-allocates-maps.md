@@ -8,7 +8,7 @@ source: "impl-review"
 found_during: "First-run performance review, 27 December 2026, additional measurements"
 origin: researcher-authored
 production_mode: hand-written
-found_at: "internal/timeline/performance_test.go"
+found_at: "internal/timeline/timeline.go"
 remedy: "Use typed event and speech payloads and preserve the exchange format."
 resolution: "TestMergedEntryWireFormat and TestBuildEntriesFixedPayloadCost check shape and allocation cost. The recorded merge workload uses 5,027,060 bytes for 8,192 events."
 impact: fix
