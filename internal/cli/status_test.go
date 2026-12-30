@@ -416,6 +416,7 @@ func TestStartCommandsIncludeRootWhenHomeUnavailable(t *testing.T) {
 }
 
 func TestBareTerminalChoosesCurrentSessionOnly(t *testing.T) {
+	t.Setenv("NO_COLOR", "1") // the wanted text is matched without styling
 	parent := manifestOnlySession(t)
 	child := filepath.Join(parent, "child")
 	if err := os.Mkdir(child, 0o700); err != nil {
