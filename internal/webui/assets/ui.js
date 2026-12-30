@@ -83,6 +83,20 @@ export function button(id, label, cls, action, ...parts) {
   return node;
 }
 
+// Match an ordered set of elements without detaching rows that stay in place.
+export function syncRows(list, rows) {
+  for (let item = list.lastElementChild; item;) {
+    const previous = item.previousElementSibling;
+    if (!rows.has(item)) item.remove();
+    item = previous;
+  }
+  let next = list.firstElementChild;
+  for (const item of rows) {
+    if (item === next) next = item.nextElementSibling;
+    else list.insertBefore(item, next);
+  }
+}
+
 export function select(id, label, options, change) {
   const node = control('select', id, label);
   for (const [value, text] of options) node.add(new Option(text, value));

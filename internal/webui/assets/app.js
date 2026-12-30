@@ -1,4 +1,4 @@
-import {api, button, closeModal, control, date, el, icon, modal, notice, select, unlockTab} from './ui.js';
+import {api, button, closeModal, control, date, el, icon, modal, notice, select, syncRows, unlockTab} from './ui.js';
 import {canBuildTimeline, timeline} from './timeline.js';
 import {findings} from './findings.js';
 
@@ -184,16 +184,7 @@ function renderLibrary() {
   // remove, replace, or reorder sessions after the reviewer tabs in.
   const active = document.activeElement;
   const focused = library.contains(active) ? active.title : '';
-  for (let item = library.lastElementChild; item;) {
-    const previous = item.previousElementSibling;
-    if (!matches.has(item)) item.remove();
-    item = previous;
-  }
-  let next = library.firstElementChild;
-  for (const item of matches) {
-    if (item === next) next = item.nextElementSibling;
-    else library.insertBefore(item, next);
-  }
+  syncRows(library, matches);
   if (!matches.size) library.append(el('p', 'small none', term ? 'No matching sessions' : 'Your saved sessions appear here.'));
   if (focused && document.activeElement !== active) sessions.get(focused)?.item.focus();
 }
