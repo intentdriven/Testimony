@@ -33,7 +33,10 @@ The [interface checks](../development/research/2026-12-29-interface-checks.md)
 cover the first browser design. The
 [setup, replay and export checks](../development/research/2026-12-29-replay-exports-and-setup.md)
 cover current onboarding, narrated example, consent, privacy, measurements
-and the local register. The [logo comparison](../development/research/2026-12-29-waveform-screening.md)
+and the local register. The
+[privacy and performance checks](../development/research/2026-12-30-local-security-and-performance.md)
+measure local access, evidence processing, cancellation, and review saves.
+The [logo comparison](../development/research/2026-12-29-waveform-screening.md)
 records similar public designs and the limits of the search. See the
 [terminal design](../development/plans/2026-12-28-terminal-interface.md) and the command and file contracts in
 [`../../docs/reference/cli.md`](../../docs/reference/cli.md) and
