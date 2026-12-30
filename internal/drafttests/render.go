@@ -58,7 +58,7 @@ func Render(dir string) (string, error) {
 	// (session.SafeInline) wherever the value renders as prose, and mdCode inside
 	// a code span, where a backslash escape does not apply and a stray backtick
 	// would close the span early and let the tail render as active markup.
-	var b strings.Builder
+	var b session.ModelDocument
 	// Allow for each block's headings, source, decision and a short step.
 	b.Grow(min(session.MaxJSONLBytes, 320*len(plan)))
 	fmt.Fprintf(&b, "# Regression tests — %s\n\n", mdOrNone(man.Session))
@@ -67,6 +67,9 @@ func Render(dir string) (string, error) {
 
 	byID := analyze.FindingsByID(findings)
 	for k, raw := range plan {
+		if b.Err() != nil {
+			return b.Result()
+		}
 		st := eff[raw.ID]
 		d := st.Edit.Apply(*raw)
 		f := byID[session.SafeText(d.Finding)]
@@ -81,6 +84,9 @@ func Render(dir string) (string, error) {
 
 		b.WriteString("**Steps**\n\n")
 		for n, s := range d.Steps {
+			if b.Err() != nil {
+				return b.Result()
+			}
 			fmt.Fprintf(&b, "%d. %s\n", n+1, mdOrPlaceholder(s, "—"))
 		}
 		b.WriteString("\n")
@@ -91,7 +97,7 @@ func Render(dir string) (string, error) {
 			b.WriteString("\n")
 		}
 	}
-	return b.String(), nil
+	return b.Result()
 }
 
 // mdInline neutralises the inline Markdown an attacker-authored draft could

@@ -49,7 +49,11 @@ references it is the findings and their verdicts. A change stops the
 import and leaves the existing file intact. Check the answer against the
 current evidence before trying again.
 
-Model requests and rendered issue drafts have a 64 MiB limit. If the document exceeds the limit, Testimony stops without writing partial output or replacing an existing file. Reduce `-window` for `draft tests` or `map code` requests, or use a shorter session.
+Model requests, rendered test plans, and issue drafts have a 64 MiB limit.
+Testimony stops at the limit without writing partial output or replacing
+an existing file. For requests from `draft tests` or `map code`, reduce
+`-window`. For rendered documents, check repeated evidence and long fields
+in the source files.
 
 An ingest accepts a bare array or a single JSON object with one records array. Each answer can contain up to 1,000 records, the number of distinct three-digit IDs. An optional `rubric` names a known version. Empty or null rubrics, repeated rubric or array keys and repeated fields within a record are errors. Field names that differ only in case count as the same name. A replacement checks for human decisions under the file lock and writes the answer to a temporary file before publishing it. A failed write leaves the previous file intact.
 

@@ -55,3 +55,27 @@ func TestOversizedRequestPreservesDestination(t *testing.T) {
 		})
 	}
 }
+
+func TestOversizedPlanKeepsPriorDocument(t *testing.T) {
+	dir := miniSession(t)
+	// Multiple accepted drafts can cite the same imported finding.
+	finding := `{"id":"F-001","t":0,"type":"` + strings.Repeat("x", 1<<20) + `"}`
+	var rows strings.Builder
+	for i := 1; i <= 65; i++ {
+		fmt.Fprintf(&rows, `{"id":"T-%03d","finding":"F-001","session":"s","severity":2,"steps":["Save."]}`+"\n", i)
+		fmt.Fprintf(&rows, `{"kind":"decision","test":"T-%03d","decision":"accepted"}`+"\n", i)
+	}
+	for file, data := range map[string]string{session.FindingsFile: finding, session.TestsFile: rows.String(), "plan.md": "prior plan"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "plan.md")
+	code, stdout, stderr := runStatusCommand(t, "draft", "tests", "-render", "-session", dir, "-out", out)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "64 MiB") {
+		t.Fatalf("plan size refusal: exit %d, stdout %d bytes, stderr %.120s", code, len(stdout), stderr)
+	}
+	if b, err := os.ReadFile(out); err != nil || string(b) != "prior plan" {
+		t.Errorf("size refusal changed the plan: %v", err)
+	}
+}

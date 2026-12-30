@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// ModelDocument builds a complete request or issue draft. Evidence windows
-// can overlap heavily, so bounding the input files alone does not bound the
-// result. A failed document never returns a partial string.
+// ModelDocument builds a complete request, test plan or issue draft. Many
+// findings can share evidence and many test cases can share a finding.
+// A failed document never returns a partial string.
 type ModelDocument struct {
 	buf strings.Builder
 	err error
