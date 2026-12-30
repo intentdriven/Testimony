@@ -84,9 +84,10 @@ lists the moments to review.
 <details>
 <summary>Already have sessions in your library?</summary>
 
-Open a second Terminal window. Type `testimony sample` and press **Enter**.
-Return to your browser, click **Refresh library** in the sidebar, and
-open the new **Testimony demo** session.
+In the Terminal window running Testimony, press **Ctrl+C** to stop it.
+Run `testimony sample`, then copy and run the `open -out` command it
+prints. In the browser, enter the `sample-` folder name shown after
+“search for” in **Search sessions**. Open **Testimony demo**.
 
 </details>
 

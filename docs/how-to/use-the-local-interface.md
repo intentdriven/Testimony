@@ -160,7 +160,7 @@ To use Tiny English at launch, expand **Start with a model from the
 terminal** in the setup window and copy the command for your installation.
 For [another model](transcribe-a-recording.md#whispercpp-segment-level-timestamps)
 or language, stop the server with Ctrl+C and start it again with your model
-and language code, for example `testimony open -model base -language fr`.
+and language code, for example `testimony open -model large-v3-turbo -language fr`.
 Keep the same `-out DIR` when using a custom library.
 
 ## Check the evidence
