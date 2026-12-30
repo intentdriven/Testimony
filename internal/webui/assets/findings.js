@@ -1,4 +1,4 @@
-import {api, button, checkEvidenceSize, clock, control, el, fileField, icon, notice, sizedSelect, select} from './ui.js';
+import {api, button, checkEvidenceSize, clock, control, el, fileField, icon, notice, select, sizedSelect, syncRows} from './ui.js';
 
 const labels = {
   unverified: 'To review', confirmed: 'Confirmed', rejected: 'Rejected', duplicate: 'Duplicate',
@@ -13,6 +13,7 @@ function badge(f) {
 export function findings(session, path, section, showEvidence, updateCount, changed) {
   let items = session.findings, revision = session.revision, expanded = '', saving = false;
   const list = el('div', 'finding-list');
+  const cards = new Map();
   const counts = el('span', 'count');
   const filter = select('filter-findings', 'Filter findings', [['all', 'All'], ...Object.entries(labels)], render);
   const headline = el('div', 'section-head row', el('h2', '', 'Findings'), counts, el('span', 'spacer'), sizedSelect(filter));
@@ -22,17 +23,11 @@ export function findings(session, path, section, showEvidence, updateCount, chan
     items = data.findings;
     revision = data.revision;
     if (section.isConnected) {
-      // A verdict is accepted only at the displayed revision. It changes
-      // just one card. A new import or changed filter needs the full list.
-      const open = decision && expanded === decision.id && list.querySelector('.open');
-      if (open) {
-        const current = items.find(item => item.id === decision.id);
-        if (matches(current)) open.replaceWith(findingCard(current));
-        else {
-          open.remove();
-          if (!list.childElementCount) render();
-        }
-      } else render();
+      // A verdict is accepted only at the displayed revision, so only
+      // that finding changes. An import replaces the entire review.
+      if (decision) cards.delete(decision.id);
+      else cards.clear();
+      render();
     }
     changed();
   }
@@ -166,18 +161,25 @@ export function findings(session, path, section, showEvidence, updateCount, chan
   }
 
   function render() {
-    list.replaceChildren();
     counts.textContent = items.length;
     updateCount(items.length);
     filter.hidden = !items.length;
     if (!items.length) {
-      list.append(empty());
+      list.replaceChildren(empty());
       return;
     }
+    // Keep a pending duplicate choice while its card stays visible.
+    const rows = new Set();
     for (const f of items) {
-      if (matches(f)) list.append(findingCard(f));
+      if (!matches(f)) {
+        cards.delete(f.id);
+        continue;
+      }
+      if (!cards.has(f.id)) cards.set(f.id, findingCard(f));
+      rows.add(cards.get(f.id));
     }
-    if (!list.childElementCount) list.append(el('p', 'none', 'No findings match this filter.'));
+    syncRows(list, rows);
+    if (!rows.size) list.append(el('p', 'none', 'No findings match this filter.'));
   }
 
   render();

@@ -1887,6 +1887,12 @@ async function exercise() {
   click('duplicate-F-004');
   check(choices === get('target-F-004') && choices.value === 'F-002' && choices === document.activeElement,
     'Reopening the duplicate picker lost the selection');
+  for (const value of ['all', 'unverified']) {
+    filter.value = value;
+    filter.dispatchEvent(new Event('change'));
+    check(get('target-F-004') === choices && choices.value === 'F-002' && !get('save-duplicate-F-004').disabled,
+      'Filtering out other findings lost the pending duplicate choice');
+  }
   get('save-duplicate-F-004').focus();
   click('save-duplicate-F-004');
   await waitFor(() => !get('finding-F-004'), 'duplicate in the filtered list');
