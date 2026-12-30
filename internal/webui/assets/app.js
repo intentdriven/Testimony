@@ -1,4 +1,4 @@
-import {api, button, control, date, el, icon, modal, notice, select, unlockTab} from './ui.js';
+import {api, button, closeModal, control, date, el, icon, modal, notice, select, unlockTab} from './ui.js';
 import {timeline} from './timeline.js';
 import {findings} from './findings.js';
 
@@ -216,8 +216,11 @@ async function showSpeechSetup(event) {
   } catch (e) { notice(e.message, true); }
 }
 
+let detailsDialog;
 function showDetails(s) {
   const d = modal('Session details');
+  detailsDialog = d;
+  d.addEventListener('close', () => { if (detailsDialog === d) detailsDialog = null; });
   const m = s.manifest;
   const rows = [['Folder', s.id], ['Application', m.app], ['Participant', m.participant],
     ['Date', date(m.t0_epoch_ms, true)], ['Build', m.commit], ['Tasks', m.tasks?.join('\n')], ['Notes', m.notes]];
@@ -331,6 +334,7 @@ function beginOpening(ticket) {
   opening?.controller?.abort();
   exporting?.abort();
   exporting = null;
+  if (detailsDialog?.open && !detailsDialog.inert) closeModal(detailsDialog);
   opening = ticket;
   return ticket;
 }

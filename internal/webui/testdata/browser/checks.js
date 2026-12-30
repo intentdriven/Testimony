@@ -1359,6 +1359,15 @@ async function switchSessionChecks() {
     window.fetch = request;
     HTMLAnchorElement.prototype.click = original;
   }
+  await waitFor(() => !document.querySelector('dialog'), 'closing the previous export');
+  click('open-' + second);
+  await waitFor(() => location.hash.slice(1) === second, 'opening details on the next session');
+  click('session-details');
+  const details = document.querySelector('dialog[open]');
+  check(details?.textContent.includes(second), 'Details did not identify the session');
+  history.back();
+  await waitFor(() => get('open-' + first).getAttribute('aria-current') === 'page', 'going back from session details');
+  if (details.open && !details.inert) issues.push('The prior session details remained active');
   check(!issues.length, issues.join('. '));
 }
 
