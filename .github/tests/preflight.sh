@@ -12,37 +12,44 @@ cd "$(git rev-parse --show-toplevel)"
 workflow=.github/workflows/ci.yml
 receipts=.abcd/.work.local/preflight-receipts
 
-# "<commit> clean", or dirty. A file that git is told to ignore changes in
-# (skip-worktree, assume-unchanged) counts as dirty: its edits would not show.
+# "<commit> clean", or dirty, also when git cannot tell. A file that git is told
+# to ignore changes in (skip-worktree, assume-unchanged) counts as dirty: its
+# edits would not show. Files that .gitignore lists do not count.
 state() {
-    local changes=dirty flags
-    flags="$(git ls-files -v)"
-    if ! grep -q '^[Shs] ' <<<"$flags" && [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
-        changes=clean
+    local head flags changes
+    head="$(git rev-parse HEAD)" || return 1
+    if flags="$(git ls-files -v)" && changes="$(git status --porcelain --untracked-files=normal)" \
+        && [ -z "$changes" ] && ! grep -q '^[Shs] ' <<<"$flags"; then
+        echo "$head clean"
+    else
+        echo "$head dirty"
     fi
-    echo "$(git rev-parse HEAD) $changes"
 }
 
 # Write each step's script to $1/<number>.sh and its name to $1/<number>.name.
-# A step with a key that this does not handle fails, so that none is run wrongly.
+# Anything that this does not handle fails, so that no step is skipped or cut
+# short: of the ready-made actions, only the two that prepare CI's machine pass.
 steps() {
     awk -v out="$1" '
         function fail(what) { print "preflight: " FILENAME ":" FNR ": " what > "/dev/stderr"; failed = 1; exit 1 }
-        /^  [a-z]/ { job = $1; block = 0; next }
+        /^  [a-z]/ { job = $1; block = with = 0; next }
         job != "check:" { next }
         block && (/^          / || /^ *$/) { print substr($0, 11) > file; next }
-        { block = 0 }
+        with && /^          / { next }
+        /^ *(#|$)/ { next }
+        { block = with = 0 }
         /^      - name: / { name = substr($0, 15); next }
-        /^      - uses: / { name = ""; next }
+        /^      (- |  )uses: actions\/(checkout|setup-go)@/ { name = ""; next }
+        /^        with:$/ { with = 1; next }
         /^        run: / {
             if (name == "") fail("a step to run needs a name")
+            if ($2 ~ /^[>|]/ && $0 != "        run: |") fail("only | starts a script of several lines")
             file = sprintf("%s/%02d.sh", out, ++count)
             print name > (out "/" sprintf("%02d", count) ".name")
             if ($0 == "        run: |") { block = 1; printf "" > file }
             else print substr($0, 14) > file
             next
         }
-        /^        (uses|with):/ || /^          / || /^ *(#|$)/ { next }
         /^    (timeout-minutes|runs-on|steps):/ { next }
         { fail("cannot run this line here: " $0) }
         END { if (!failed && !count) { print "preflight: found no steps in " FILENAME > "/dev/stderr"; exit 1 } }
@@ -61,11 +68,7 @@ run_steps() {
         bash -e "$script" || { echo "preflight: FAILED: $name" >&2; return 1; }
     done
     echo "preflight: Secret scan"
-    if command -v gitleaks >/dev/null; then
-        gitleaks git --redact --no-banner .
-    else
-        echo "preflight: skipped, gitleaks is not installed; CI runs it"
-    fi
+    gitleaks git --redact --no-banner .
 }
 
 if [ "${1:-}" = steps ]; then
@@ -73,6 +76,10 @@ if [ "${1:-}" = steps ]; then
     exit
 fi
 
+if ! command -v gitleaks >/dev/null; then
+    echo "preflight: install gitleaks first; the secret scan needs it" >&2
+    exit 1
+fi
 PREFLIGHT_BEGAN="$(state)"
 RUNNER_TEMP="$(mktemp -d)"
 trap 'rm -rf "$RUNNER_TEMP"' EXIT

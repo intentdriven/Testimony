@@ -175,8 +175,8 @@ the other release platforms, a version-stamp ldflags check, a full-history
 `gitleaks` secret scan, and a `zizmor` workflow-security audit.
 
 `make preflight` reads its steps from the `check` job in that workflow, so add a
-check there and nowhere else. On a clean tree a pass leaves a receipt for the
-commit, which `abcd land` needs before it pushes.
+check there and nowhere else. It needs `gitleaks`. On a clean tree a pass leaves
+a receipt for the commit, which `abcd land` needs before it pushes.
 
 <!-- working-conventions 2026-07-17 -->
 
