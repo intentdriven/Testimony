@@ -227,7 +227,14 @@ install_binary() {
     # No hash is pinned in this script — it is fetched from the release itself.
     say "Downloading SHA256SUMS ..."
     fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || release_error "could not download SHA256SUMS from $base"
-    want=$(awk -v f="$tarball" '$2 == f {print $1}' "$tmp/SHA256SUMS")
+    # Only the selected archive needs an entry. Reject ambiguity and
+    # malformed fields without copying manifest text to the terminal.
+    want=$(LC_ALL=C awk -v f="$tarball" '
+        $2 == f {
+            if (seen++ || NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/) exit 1
+            print tolower($1)
+        }
+    ' "$tmp/SHA256SUMS") || release_error "invalid checksum entry for $tarball in SHA256SUMS"
     [ -n "$want" ] || release_error "no entry for $tarball in SHA256SUMS"
     got=$(sha256_of "$tmp/$tarball") || release_error "could not compute SHA-256 for $tarball"
     [ "$got" = "$want" ] || release_error "SHA-256 mismatch for $tarball
@@ -282,7 +289,10 @@ Refusing to install."
         say "        https://cli.github.com  — then re-run this installer."
     fi
 
-    tar -xzf "$tmp/$tarball" -C "$tmp" testimony
+    if ! tar -xzf "$tmp/$tarball" -C "$tmp" testimony 2>"$tmp/extract.log" ||
+       [ -L "$tmp/testimony" ] || [ ! -f "$tmp/testimony" ] || [ ! -s "$tmp/testimony" ]; then
+        release_error "cannot extract testimony as a non-empty regular file from $tarball"
+    fi
     # Prove the binary runs and is the release it claims BEFORE it replaces
     # anything: a failing command substitution inside say's argument does not
     # trip `set -e`, so an unrunnable binary (a wrong-platform asset)
@@ -667,6 +677,10 @@ main() {
         esac
     done
 
+    # The tag is one component of both a URL and a local archive name.
+    case "$VERSION" in
+        ""|.|..|*[!a-zA-Z0-9._+-]*) die "invalid release tag for --version (expected vX.Y.Z)" ;;
+    esac
     if [ -z "$INSTALL_DIR" ]; then
         [ -n "${HOME:-}" ] || die "HOME is unavailable; pass --dir DIR to choose an install directory"
         INSTALL_DIR="$HOME/.local/bin"

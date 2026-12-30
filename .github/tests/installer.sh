@@ -102,6 +102,12 @@ done
     && fail "missing default directory accepted"
 grep -q -- '--dir' log || fail "missing HOME error offers no --dir"
 test ! -f fetched || fail "fetched before rejecting missing argument"
+for version_arg in 'v1/extra' 'v1?download' 'v1#part' 'v1 2' '..' 'v1
+next-line'; do
+    FETCH_MARKER=bad-tag refuse "invalid release tag" --version "$version_arg" --no-deps
+done
+test ! -e bad-tag || fail "requested a download for an invalid release tag"
+if grep -q 'next-line' log; then fail "echoed an invalid release tag"; fi
 mkdir -p occupied/testimony
 refuse "is a directory" --no-deps --dir occupied
 test -z "$(ls -A occupied/testimony)" || fail "left a staged file in the directory"
@@ -707,8 +713,41 @@ grep -qx existing "$dest/testimony" || fail "replaced existing binary on verific
 refuse "attestation verification FAILED" --dir absent/nested/bin --no-deps
 test ! -e absent || fail "created destination before verifying release"
 unset VERIFY_STATUS
+
+# A release provides one checksum per archive. Reject ambiguous or
+# malformed entries before unpacking and do not echo untrusted fields.
+cp assets/SHA256SUMS original-sums
+awk -v name="$asset" '$2 == name {print $1, name, "extra"}' original-sums > assets/SHA256SUMS
+refuse "invalid checksum entry" --dir rejected-fields --no-deps
+test ! -e rejected-fields || fail "installed from a malformed checksum entry"
+cat original-sums original-sums > assets/SHA256SUMS
+refuse "invalid checksum entry" --dir rejected-duplicate --no-deps
+printf 'invalid-manifest-data  %s\n' "$asset" > assets/SHA256SUMS
+refuse "invalid checksum entry" --dir rejected-format --no-deps
+if grep -q 'invalid-manifest-data' log; then fail "echoed unverified manifest data"; fi
+cp original-sums assets/SHA256SUMS
 printf 'extra' >> "assets/$asset"
 refuse "SHA-256 mismatch" --dir "$dest" --no-deps
 grep -Fq 'go install ./cmd/testimony' log || fail "missing checksum error guidance"
 grep -qx existing "$dest/testimony" || fail "replaced existing binary on checksum error"
+
+# A good checksum does not make a link or empty member an executable.
+mkdir linked empty missing
+# The link resolves to a non-empty file already in the download directory.
+ln -s SHA256SUMS linked/testimony
+: > empty/testimony
+: > missing/README
+for content in linked empty missing; do
+    member=testimony
+    if [ "$content" = missing ]; then member=README; fi
+    tar -czf "assets/$asset" -C "$content" "$member"
+    (
+        cd assets
+        if command -v shasum >/dev/null; then shasum -a 256 "$asset"
+        else sha256sum "$asset"
+        fi > SHA256SUMS
+    )
+    refuse "non-empty regular file" --dir "invalid-$content" --no-deps
+    test ! -e "invalid-$content" || fail "created destination for $content member"
+done
 exit "$failed"
