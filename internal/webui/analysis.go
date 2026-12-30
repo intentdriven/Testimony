@@ -45,6 +45,10 @@ func (l *library) ingest(w http.ResponseWriter, r *http.Request, dir string, m s
 		return
 	}
 	rows, err := analyze.IngestNew(dir, http.MaxBytesReader(w, r.Body, session.MaxAnswerBytes), provenance)
+	if errors.Is(err, session.ErrSourceChanged) {
+		http.Error(w, "The timeline changed. Refresh the session and check the answer against the current evidence.", http.StatusConflict)
+		return
+	}
 	if errors.Is(err, os.ErrExist) {
 		http.Error(w, "This session already has findings. Refresh to review them.", 409)
 		return

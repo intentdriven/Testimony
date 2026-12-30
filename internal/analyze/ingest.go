@@ -129,6 +129,11 @@ func ingest(dir string, r io.Reader, prov Provenance, newOnly bool) ([]Finding, 
 	if err := prov.Valid(); err != nil {
 		return nil, err
 	}
+	input, err := session.OpenRecordSource(filepath.Join(dir, session.TimelineFile))
+	if err != nil {
+		return nil, session.TimelineReadError(dir, err)
+	}
+	defer input.Close()
 	idx, err := indexTimeline(dir)
 	if err != nil {
 		return nil, err
@@ -183,7 +188,7 @@ func ingest(dir string, r io.Reader, prov Provenance, newOnly bool) ([]Finding, 
 		return nil, errors.Join(errs...)
 	}
 
-	if err := commitFindings(dir, records, newOnly); err != nil {
+	if err := commitFindings(dir, input, records, newOnly); err != nil {
 		return nil, err
 	}
 	return findings, nil
@@ -197,10 +202,11 @@ func ingest(dir string, r io.Reader, prov Provenance, newOnly bool) ([]Finding, 
 // record by its own id or its position in an answer.
 //
 // The commit uses the exact bytes that passed the size check.
-func commitFindings(dir string, records [][]byte, newOnly bool) error {
+func commitFindings(dir string, input *session.RecordSource, records [][]byte, newOnly bool) error {
 	path := filepath.Join(dir, session.FindingsFile)
 	return session.CommitRecords(session.Commit{
 		Path:    path,
+		Source:  input,
 		Records: records,
 		Guard: func(current io.Reader) error {
 			if newOnly {

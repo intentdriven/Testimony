@@ -34,10 +34,11 @@ func Ingest(dir, repo string, r io.Reader) ([]Ref, error) {
 	if err != nil {
 		return nil, err
 	}
-	findings, verdicts, err := analyze.LoadFindings(dir)
+	input, findings, verdicts, err := analyze.OpenFindingsForIngest(dir)
 	if err != nil {
 		return nil, err
 	}
+	defer input.Close()
 	mappable, eff := analyze.ConfirmedFindings(findings, verdicts, hasAnchor)
 	// Refused before a byte of the answer is read: with no eligible finding there
 	// is nothing a reference could legally name, so every reference in the answer
@@ -103,7 +104,7 @@ func Ingest(dir, repo string, r io.Reader) ([]Ref, error) {
 		return nil, errors.Join(errs...)
 	}
 
-	if err := commitRefs(dir, records); err != nil {
+	if err := commitRefs(dir, input, records); err != nil {
 		return nil, err
 	}
 	return refs, nil
@@ -316,10 +317,11 @@ func (c lineCounter) count(full string) (int, error) {
 // analyze.commitFindings and drafttests.commitDrafts use, so a concurrent
 // `testimony review -kind refs` appending a decision cannot slip between the
 // probe and the rewrite and have its record destroyed.
-func commitRefs(dir string, records [][]byte) error {
+func commitRefs(dir string, input *session.RecordSource, records [][]byte) error {
 	path := filepath.Join(dir, session.RefsFile)
 	return session.CommitRecords(session.Commit{
 		Path:    path,
+		Source:  input,
 		Records: records,
 		Guard: func(current io.Reader) error {
 			held, err := session.HoldsRecordKind(current, path, "decision")

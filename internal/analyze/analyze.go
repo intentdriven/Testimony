@@ -257,10 +257,29 @@ func Load(dir string) (*Provenance, []Finding, []Verdict, error) {
 // Only these commands need a recovery hint. Report treats absence separately.
 func LoadFindings(dir string) ([]Finding, []Verdict, error) {
 	_, findings, verdicts, err := Load(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, fmt.Errorf("no %s (run `testimony analyze -ingest FILE -session %s` first)", session.FindingsFile, session.ShellPath(dir))
+	return findings, verdicts, findingsReadError(dir, err)
+}
+
+// OpenFindingsForIngest keeps the validated file open for the final check
+// in CommitRecords. The caller closes the source on every return path.
+func OpenFindingsForIngest(dir string) (*session.RecordSource, []Finding, []Verdict, error) {
+	source, err := session.OpenRecordSource(filepath.Join(dir, session.FindingsFile))
+	if err != nil {
+		return nil, nil, nil, findingsReadError(dir, err)
 	}
-	return findings, verdicts, err
+	_, findings, verdicts, err := ParseRecords(source, source.Name())
+	if err != nil {
+		source.Close()
+		return nil, nil, nil, err
+	}
+	return source, findings, verdicts, nil
+}
+
+func findingsReadError(dir string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("no %s (run `testimony analyze -ingest FILE -session %s` first)", session.FindingsFile, session.ShellPath(dir))
+	}
+	return err
 }
 
 // ParseRecords splits a findings.jsonl stream into the provenance record,

@@ -383,8 +383,8 @@ func WriteStringAtomicNoFollow(path, data string, perm os.FileMode) error {
 	})
 }
 
-// LockPipeline serializes capture, import, transcribe, merge and first
-// creation of a record file. Lock the stable directory because outputs
+// LockPipeline serializes capture, import, transcribe, merge and record
+// publication. Lock the stable directory because outputs
 // can be replaced. Closing the returned descriptor releases the lock.
 func LockPipeline(dir string) (*os.File, error) {
 	f, err := os.Open(dir)

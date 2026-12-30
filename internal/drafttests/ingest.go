@@ -42,10 +42,11 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 	if err != nil {
 		return nil, err
 	}
-	findings, verdicts, err := analyze.LoadFindings(dir)
+	input, findings, verdicts, err := analyze.OpenFindingsForIngest(dir)
 	if err != nil {
 		return nil, err
 	}
+	defer input.Close()
 	confirmed, eff := analyze.ConfirmedFindings(findings, verdicts, nil)
 	// Refused before a byte of the answer is read: with no eligible finding there
 	// is nothing a draft could legally reference, so every draft in the answer
@@ -117,7 +118,7 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 		return nil, errors.Join(errs...)
 	}
 
-	if err := commitDrafts(dir, records); err != nil {
+	if err := commitDrafts(dir, input, records); err != nil {
 		return nil, err
 	}
 	return drafts, nil
@@ -129,10 +130,11 @@ func Ingest(dir string, r io.Reader) ([]Draft, error) {
 // appending a decision cannot slip between the probe and the rewrite and have
 // its record destroyed. The drafts were already held to both
 // session.MaxJSONLLine and session.MaxJSONLBytes by encodeDrafts.
-func commitDrafts(dir string, records [][]byte) error {
+func commitDrafts(dir string, input *session.RecordSource, records [][]byte) error {
 	path := filepath.Join(dir, session.TestsFile)
 	return session.CommitRecords(session.Commit{
 		Path:    path,
+		Source:  input,
 		Records: records,
 		Guard: func(current io.Reader) error {
 			held, err := session.HoldsRecordKind(current, path, "decision")

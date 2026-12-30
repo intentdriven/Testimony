@@ -40,7 +40,14 @@ A recognised flag cannot stand in for a missing value. For a literal filename th
 
 ## Session files and output
 
-A live `record clicks` or `record` session holds a lock until capture stops. `transcribe`, `import` and `merge` each require that same lock, so only one command can change the evidence at a time. An overlapping command exits with status 1 and reports that the session is busy. Each command releases its lock on exit. The first ingest of a findings, test or reference file also takes this lock while creating the file.
+A live `record clicks` or `record` session holds a lock until capture stops. `transcribe`, `import` and `merge` each require that same lock, so only one command can change the evidence at a time. An overlapping command exits with status 1 and reports that the session is busy. Each command releases its lock on exit. An ingest takes this lock when saving findings, test drafts, or code references.
+
+Testimony leaves the session available while it reads an answer. Before
+saving, it checks that the source still matches the one used to validate
+the answer. For findings this is the timeline. For test drafts and code
+references it is the findings and their verdicts. A change stops the
+import and leaves the existing file intact. Check the answer against the
+current evidence before trying again.
 
 Model requests and rendered issue drafts have a 64 MiB limit. If the document exceeds the limit, Testimony stops without writing partial output or replacing an existing file. Reduce `-window` for `draft tests` or `map code` requests, or use a shorter session.
 

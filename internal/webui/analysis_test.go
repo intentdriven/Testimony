@@ -1,7 +1,9 @@
 package webui_test
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -109,5 +111,35 @@ func TestBrowserFollowsTheAcceptedQuote(t *testing.T) {
 	check(fetch[workspace](t, h, "POST", path+"/review", `{"revision":"`+view.Revision+`","finding":"F-001","verdict":"confirmed"}`))
 	if before != saved(session.TimelineFile) || !strings.HasPrefix(saved(session.FindingsFile), findings) {
 		t.Fatal("display changed stored evidence")
+	}
+}
+
+// Replace the timeline after the server is ready for an uploaded answer.
+type editedTimeline struct{ edit func() }
+
+func (r editedTimeline) Read([]byte) (int, error) {
+	r.edit()
+	return 0, io.EOF
+}
+
+func TestFindingsRefuseAConcurrentMerge(t *testing.T) {
+	root := t.TempDir()
+	h := unlocked(t, webui.Options{Root: root}, host)
+	path := create(t, h, `{"app":"Settings"}`, map[string]string{"transcript": `{"id":"utt-001","t0":1,"t1":2,"text":"Save."}`})
+	dir := filepath.Join(root, filepath.Base(path))
+	const answer = `[{"id":"F-001","t":1,"type":"bug","severity":2,"quote":"Save.","evidence":["utt-001"]}]`
+	change := editedTimeline{func() {
+		err := session.WriteStringAtomicNoFollow(filepath.Join(dir, session.TimelineFile),
+			`{"id":"utt-001","t":1,"src":"speech","payload":{"text":"Edit.","t1":2}}`, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}}
+	r := httptest.NewRequest("POST", origin+path+"/findings", io.MultiReader(change, strings.NewReader(answer)))
+	r.Header.Set("Origin", origin)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "timeline") || strings.Contains(w.Body.String(), dir) || session.HasFile(dir, session.FindingsFile) {
+		t.Fatalf("stale upload returned %d, saved=%t", w.Code, session.HasFile(dir, session.FindingsFile))
 	}
 }

@@ -315,9 +315,49 @@ func HoldsRecordKind(current io.Reader, path, kind string) (bool, error) {
 	return false, nil
 }
 
+// RecordSource pins the file used to validate a proposed answer. Keep its
+// identity during a slow upload or stdin read, without locking out writers.
+type RecordSource struct {
+	*os.File
+	before os.FileInfo
+}
+
+func OpenRecordSource(path string) (*RecordSource, error) {
+	f, err := OpenFileNoFollowRead(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &RecordSource{File: f, before: info}, nil
+}
+
+// ErrSourceChanged means a merge or review invalidated an in-flight answer.
+var ErrSourceChanged = errors.New("evidence changed while reading the answer")
+
+// The pipeline lock protects timeline replacements. Reviews can also append
+// verdicts in place. Pin that prefix with a shared lock through publication.
+// Never wait for a second record lock. The two names could even be hard links.
+func (s *RecordSource) check() error {
+	if s.before.Name() == FindingsFile {
+		if err := syscall.Flock(int(s.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+			return fmt.Errorf("cannot lock %s for reading, try again when review finishes: %w", FindingsFile, err)
+		}
+	}
+	now, err := os.Lstat(s.Name())
+	if err != nil || !os.SameFile(s.before, now) || s.before.Size() != now.Size() || !s.before.ModTime().Equal(now.ModTime()) {
+		return fmt.Errorf("%w. Check %s and try again", ErrSourceChanged, s.before.Name())
+	}
+	return nil
+}
+
 // Commit is a whole-file replacement of a session JSONL file.
 type Commit struct {
 	Path    string                        // the file to replace
+	Source  *RecordSource                 // validation input, closed by the caller after commit
 	Records [][]byte                      // each encoded record, without its newline
 	Guard   func(current io.Reader) error // refuse the replacement by returning an error
 }
@@ -357,19 +397,16 @@ func lockRecords(path string, flags int) (*os.File, error) {
 // a short write, close error or concurrent read cannot lose prior records.
 // Callers check the size limits while they still have each record's ID.
 func CommitRecords(c Commit) error {
+	// First creation has no target to lock. Replacements also need the
+	// directory lock so a merge cannot race the final source check.
+	dir, err := LockPipeline(filepath.Dir(c.Path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 	f, err := lockRecords(c.Path, os.O_RDWR)
 	if os.IsNotExist(err) {
-		// There is no record file to lock on first ingest. Serialize creation
-		// on the directory and recheck in case another ingest created it.
-		dir, lockErr := LockPipeline(filepath.Dir(c.Path))
-		if lockErr != nil {
-			return lockErr
-		}
-		defer dir.Close()
-		f, err = lockRecords(c.Path, os.O_RDWR)
-		if os.IsNotExist(err) {
-			return commitUnderLock(c, bytes.NewReader(nil))
-		}
+		return commitUnderLock(c, bytes.NewReader(nil))
 	}
 	if err != nil {
 		return err
@@ -379,6 +416,11 @@ func CommitRecords(c Commit) error {
 }
 
 func commitUnderLock(c Commit, current io.Reader) error {
+	if c.Source != nil {
+		if err := c.Source.check(); err != nil {
+			return err
+		}
+	}
 	if c.Guard != nil {
 		if err := c.Guard(current); err != nil {
 			return err
