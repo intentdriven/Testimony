@@ -209,8 +209,32 @@ jobs:
             dist/testimony_*.tar.gz
             dist/SHA256SUMS
 
+      # RELEASE.md keeps the last page written, and a release of fixes alone
+      # writes none. Use it only when its heading names this version, else use
+      # the version's CHANGELOG section. A tag with neither gets GitHub's notes.
+      - name: Choose the release notes
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          notes="$RUNNER_TEMP/notes.md"
+          if [ -f RELEASE.md ] && [ "$(awk 'NR == 1 { print $1, $2, $3 }' RELEASE.md)" = "# Release $version" ]; then
+            cp RELEASE.md "$notes"
+          else
+            awk -v version="$version" '
+              /^## / { found = index($0, "## [" version "]") == 1; next }
+              found
+            ' CHANGELOG.md > "$notes"
+          fi
+
       - name: Create the GitHub Release with the verified assets
-        run: gh release create "$TAG" dist/testimony_*.tar.gz dist/SHA256SUMS --verify-tag --title "$TAG" --generate-notes
+        run: |
+          set -euo pipefail
+          if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            set -- --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            set -- --generate-notes
+          fi
+          gh release create "$TAG" dist/testimony_*.tar.gz dist/SHA256SUMS --verify-tag --title "$TAG" "$@"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
