@@ -148,6 +148,7 @@ Orientation lives in [`.abcd/work/CONTEXT.md`](.abcd/work/CONTEXT.md).
 Run from the repo root. Requires Go (version per `go.mod`).
 
 ```bash
+make preflight                          # all of CI's checks but zizmor, before a push
 go build -o testimony ./cmd/testimony   # build the CLI
 gofmt -l .                              # format gate: any output needs gofmt -w
 go vet ./...                            # static checks
@@ -172,6 +173,10 @@ checks with no local command above: installer flag-handling
 tests (`--help`/`--dir`/`--version`/`--bogus`), a compile-only cross-check for
 the other release platforms, a version-stamp ldflags check, a full-history
 `gitleaks` secret scan, and a `zizmor` workflow-security audit.
+
+`make preflight` reads its steps from the `check` job in that workflow, so add a
+check there and nowhere else. On a clean tree a pass leaves a receipt for the
+commit, which `abcd land` needs before it pushes.
 
 <!-- working-conventions 2026-07-17 -->
 
