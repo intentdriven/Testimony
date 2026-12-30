@@ -139,6 +139,11 @@ func TestIssueStepsAvoidOversizedReservation(t *testing.T) {
 			if len(windows) != len(findings) || out.Cap() > tc.max {
 				t.Fatalf("reserved %d bytes for %d findings without event steps", out.Cap(), len(windows))
 			}
+			for _, window := range windows {
+				if len(window) != 0 {
+					t.Fatalf("each step list still scans %d entries without a printable event", len(window))
+				}
+			}
 		})
 	}
 }
@@ -290,4 +295,22 @@ func TestTitleCapsAndClauses(t *testing.T) {
 
 func fixtureFinding(typ, quote string) analyze.Finding {
 	return analyze.Finding{ID: "F-001", Type: typ, Quote: quote}
+}
+
+func TestStepsKeepSpeechBoundsAndEventOrder(t *testing.T) {
+	// The utterance anchors the search even when the finding is much later.
+	entries := []timeline.Entry{
+		{T: 1, Src: "event", ID: "early"},
+		{T: 2, Src: "event", ID: "first"},
+		{T: 2, Src: "event", ID: "second"},
+		{T: 12, Src: "speech", ID: "utt-001", Payload: map[string]any{"t1": 42.0}},
+		{T: 46, Src: "event", ID: "last"},
+		{T: 53, Src: "event", ID: "late"},
+	}
+	findings := []analyze.Finding{{T: 80, Evidence: []string{"utt-001"}}, {T: 42, Evidence: []string{"utt-001"}}}
+	var out session.ModelDocument
+	windows, _ := prepareIssueSteps(&out, entries, findings)
+	if len(windows[0]) != 3 || len(windows[1]) != 2 || windows[0][0].ID != "first" || windows[0][1].ID != "second" || windows[0][2].ID != "last" || &windows[0][0] != &windows[1][0] {
+		t.Fatalf("lost bounds or shared events: %+v", windows)
+	}
 }

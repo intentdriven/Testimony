@@ -121,13 +121,12 @@ func Render(dir string) (string, error) {
 }
 
 func prepareIssueSteps(out *session.ModelDocument, entries []timeline.Entry, findings []analyze.Finding) ([][]timeline.Entry, map[*timeline.Entry]string) {
-	windows := drafttests.Windows(entries, findings, DefaultWindow)
+	windows := drafttests.EventWindowsInPlace(entries, findings, DefaultWindow)
 	for i, window := range windows {
 		windows[i] = stepPrefix(window, findings[i].T)
 	}
 	estimate, mayOverlap := drafttests.WindowEstimate(windows, 320, 24)
-	// Speech still contributes to the estimate but never prints as a step.
-	// Limit the initial reservation even when many findings cite it.
+	// Many findings can cite the same event. Keep the reservation bounded.
 	out.Grow(min(estimate, 256<<10))
 	if mayOverlap {
 		return windows, make(map[*timeline.Entry]string)
@@ -237,9 +236,6 @@ func writeSteps(out *session.ModelDocument, window []timeline.Entry, description
 			return
 		}
 		e := &window[i]
-		if e.Src != "event" {
-			continue
-		}
 		if n == 0 {
 			route := payloadString(*e, "route")
 			if !session.CodeRendersEmpty(route) {

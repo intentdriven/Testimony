@@ -36,8 +36,18 @@ func (s *evidenceSpan) include(lo, hi float64) {
 // latest cited end plus window, inclusive. A negative window narrows the span.
 // Unresolved evidence falls back to the finding's own time.
 func Windows(entries []timeline.Entry, findings []analyze.Finding, window float64) [][]timeline.Entry {
-	// analyze.LoadTimeline already returns chronological entries. Preserve the
-	// order of simultaneous events and leave other callers' input untouched.
+	return windows(entries, findings, window, false)
+}
+
+// EventWindowsInPlace uses speech to locate cited spans but returns only
+// the events inside them. It consumes entries, reusing the timeline storage.
+func EventWindowsInPlace(entries []timeline.Entry, findings []analyze.Finding, window float64) [][]timeline.Entry {
+	return windows(entries, findings, window, true)
+}
+
+func windows(entries []timeline.Entry, findings []analyze.Finding, window float64, eventsOnly bool) [][]timeline.Entry {
+	// analyze.LoadTimeline already returns chronological entries. Preserve
+	// simultaneous event order. Only EventWindowsInPlace may consume the input.
 	less := func(i, j int) bool { return entries[i].T < entries[j].T }
 	if !sort.SliceIsSorted(entries, less) {
 		entries = slices.Clone(entries)
@@ -62,6 +72,11 @@ func Windows(entries []timeline.Entry, findings []analyze.Finding, window float6
 		}
 	}
 
+	// Resolve all citations first. A single utterance can anchor many
+	// findings, none of which needs to walk its speech again for steps.
+	if eventsOnly {
+		entries = slices.DeleteFunc(entries, func(e timeline.Entry) bool { return e.Src != "event" })
+	}
 	out := make([][]timeline.Entry, len(findings))
 	for i, f := range findings {
 		var bounds evidenceSpan
