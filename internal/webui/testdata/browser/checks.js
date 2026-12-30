@@ -1405,9 +1405,22 @@ async function uploadLimitChecks() {
       if (!warning.includes(field === 'start-ms' ? 'start time' : '16 MiB')) issues.push('No early warning for ' + field);
       click(field === 'transcript-file' ? 'remove-transcript-file' : 'remove-interaction-file');
     }
+    get('start-ms').value = 1000;
+    for (const field of ['transcript-file', 'interaction-file']) {
+      choose(field, 'empty.jsonl', '');
+      click('save-session');
+      await waitFor(() => !get('save-session').disabled, 'the empty file check');
+      if (!document.querySelector('.form-error').innerText.includes('empty')) issues.push('No empty warning for ' + field);
+      click('remove-' + field);
+    }
+    for (const offset of [-1000000001, 1000000001]) {
+      get('audio-offset').value = offset;
+      click('save-session');
+      await waitFor(() => !get('save-session').disabled, 'the offset check');
+      if (!document.querySelector('.form-error').innerText.includes('offset')) issues.push('No early audio offset warning');
+    }
     window.fetch = request;
     click('remove-audio-file');
-    get('start-ms').value = 1000;
     choose('transcript-file', 'speech.jsonl', '{"id":"utt-001","t0":0,"t1":1,"text":"Save."}');
     click('save-session');
     await waitFor(() => get('import-findings'), 'a transcript with findings to import');
@@ -1415,6 +1428,9 @@ async function uploadLimitChecks() {
     choose('import-findings', 'large.json', '[]');
     await waitFor(() => !get('import-findings').disabled, 'an answer size check');
     if (!document.querySelector('#notice').textContent.includes('16 MiB')) issues.push('No answer size warning');
+    choose('import-findings', 'empty.json', '');
+    await waitFor(() => !get('import-findings').disabled, 'an empty answer check');
+    if (!document.querySelector('#notice').textContent.includes('empty')) issues.push('No empty answer warning');
     if (uploads || decodes) issues.push(uploads + ' uploads, ' + decodes + ' audio decodes');
   } finally {
     window.fetch = request;

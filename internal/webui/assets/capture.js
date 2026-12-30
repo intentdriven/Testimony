@@ -361,7 +361,9 @@ export function capture(record, created) {
         }
         if (transcript.files.length) files.append('transcript', transcript.files[0]);
         if (audioFile.files.length) {
-          if (!offset.validity.valid) throw Error('Enter an audio offset in seconds.');
+          if (!offset.validity.valid || Math.abs(offset.valueAsNumber) > 1e9) {
+            throw Error('Enter an audio offset in seconds, between −1,000,000,000 and 1,000,000,000.');
+          }
           if (offset.value) meta.offset_seconds = offset.valueAsNumber;
           save.textContent = 'Decoding…';
           files.append('audio', await decode(audioFile.files[0]), 'speech.pcm');
