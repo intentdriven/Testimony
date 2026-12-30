@@ -725,6 +725,17 @@ async function recordScreen() {
   await waitFor(() => !voice.paused && Math.abs(voice.currentTime - clip.currentTime) < 0.3, 'turning narration back on');
   click('clip-play');
   check(clip.paused && voice.paused, 'Pause left the narration running');
+  const frameTime = clip.currentTime;
+  const reportDuration = value => {
+    Object.defineProperty(clip, 'duration', {configurable: true, value});
+    clip.dispatchEvent(new Event('durationchange'));
+  };
+  reportDuration(6);
+  check(+slider.max === 6 && slider.getAttribute('aria-valuetext').endsWith('00:06') &&
+    clip.paused && voice.paused && clip.currentTime === frameTime, 'A measured duration lost the paused range or frame');
+  reportDuration(10);
+  check(+slider.max === 7, 'A revised duration lost the sentence window');
+  delete clip.duration;
   slider.value = 6.6;
   slider.dispatchEvent(new Event('input'));
   click('clip-play');
@@ -732,6 +743,10 @@ async function recordScreen() {
   check(clip.currentTime < 7.4 && !clip.ended, 'Clip continued to the end of the file');
   click('clip-play');
   await waitFor(() => !clip.paused && clip.currentTime < 4.1, 'playing the clip again');
+  reportDuration(1);
+  check(clip.paused && voice.paused && slider.disabled && get('clip-play').disabled &&
+    document.querySelector('dialog[open] [role="status"]').textContent.includes('outside'),
+    'A clip outside the measured recording kept playing');
   click('close-dialog');
   check(clip.paused && voice.paused, 'Sound or video continued during dismissal');
   await waitFor(() => !get('movie'), 'return to the selected sentence');
@@ -770,6 +785,11 @@ async function recordScreen() {
       'Native playback lost the duration guidance');
     click('narration');
     check(alt.paused && !get('movie').paused, 'Narration switch did not mute only the microphone');
+    Object.defineProperty(get('movie'), 'duration', {configurable: true, value: 8});
+    get('movie').dispatchEvent(new Event('durationchange'));
+    check(get('movie').controls && !get('movie').paused && alt.paused &&
+      !document.querySelector('dialog[open] [role="status"]').textContent,
+      'A late duration interrupted native playback or left stale guidance');
   } finally {
     if (duration) Object.defineProperty(proto, 'duration', duration);
     else delete proto.duration;

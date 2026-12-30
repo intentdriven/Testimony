@@ -22,7 +22,9 @@ export function replay(session, links, position, entry, rate) {
   narration.setAttribute('aria-pressed', 'true');
   const controls = el('div', 'clip-controls row', toggle, time, slider, voice && narration);
   let audible = !!voice, playing = false, closed = false, frame;
-  let [start, end] = entry?.payload.window ?? [0, Infinity];
+  const [from, through] = entry?.payload.window ?? [0, Infinity];
+  const start = Math.max(0, from);
+  let end = through;
   let videoBlocked = false, voiceBlocked = false;
 
   // A successful retry clears only its own prompt. Other guidance can
@@ -33,7 +35,7 @@ export function replay(session, links, position, entry, rate) {
     if (videoBlocked) hint = 'Press Play to start the video.';
     else if (voice?.error) hint = 'The microphone recording is unavailable. You can still watch the video.';
     else if (voiceBlocked) hint = 'Turn on narration to hear the microphone.';
-    else if (video.controls) hint = 'The duration is unavailable. Use the video controls to play the recording.';
+    else if (video.controls && !Number.isFinite(end)) hint = 'The duration is unavailable. Use the video controls to play the recording.';
     if (message.textContent !== hint) message.textContent = hint;
   }
 
@@ -59,7 +61,7 @@ export function replay(session, links, position, entry, rate) {
 
   function play() {
     if (closed || toggle.disabled) return;
-    if (video.ended || video.currentTime >= end) video.currentTime = start;
+    if (video.ended || video.currentTime < start || video.currentTime >= end) video.currentTime = start;
     video.play().catch(error => {
       if (!closed && error.name !== 'AbortError' && !video.error && video.paused) {
         pause();
@@ -125,25 +127,34 @@ export function replay(session, links, position, entry, rate) {
     video.currentTime = Number(slider.value);
     update();
   };
-  video.onloadedmetadata = () => {
-    if (closed) return;
-    start = Math.max(0, start);
-    end = Math.min(video.duration, end);
+  function setBounds() {
+    if (closed || video.error) return false;
+    end = Math.min(video.duration, through);
     if (!(end > start)) {
+      pause();
+      toggle.disabled = slider.disabled = true;
       message.textContent = 'This moment falls outside the screen recording.';
-      return;
+      return false;
     }
-    if (!Number.isFinite(end)) {
+    if (video.controls || !Number.isFinite(end)) {
       video.controls = true;
-      guidance();
       toggle.hidden = time.hidden = slider.hidden = true;
       controls.hidden = !voice;
-      return;
+      guidance();
+      return false;
     }
     slider.min = start;
     slider.max = end;
-    video.currentTime = entry || position >= end ? start : Math.max(0, position);
     toggle.disabled = slider.disabled = false;
+    guidance();
+    return true;
+  }
+  video.onloadedmetadata = () => {
+    // A streamed recording can reveal its length during playback. Repair
+    // the range without repeating the initial seek or starting playback.
+    video.ondurationchange = () => { if (setBounds()) update(); };
+    if (!setBounds()) return;
+    video.currentTime = entry || position >= end ? start : Math.max(0, position);
     update();
     play();
   };
