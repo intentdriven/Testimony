@@ -1,13 +1,16 @@
 package webui
 
 import (
+	"cmp"
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -31,34 +34,63 @@ func (l *library) list(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	dirs, err := os.ReadDir(l.opts.Root)
+	items, skipped, err := l.summaries(r.Context())
 	if err != nil {
-		http.Error(w, "Cannot read the session library. Check the directory permissions.", 500)
+		if r.Context().Err() == nil {
+			http.Error(w, "Cannot read the session library. Check the directory permissions.", 500)
+		}
 		return
 	}
-	items := make([]summary, 0, len(dirs))
-	skipped := 0
-	for _, d := range dirs {
-		if r.Context().Err() != nil {
-			return
-		}
-		if !d.IsDir() || !visibleID(d.Name()) {
-			continue
-		}
-		m, err := session.LoadManifest(filepath.Join(l.opts.Root, d.Name()))
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				skipped++
-			}
-			continue
-		}
-		if m.Session == "" {
-			continue
-		}
-		items = append(items, summary{d.Name(), m.App, m.Participant, m.T0EpochMS})
-	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].Start > items[j].Start })
 	sendJSON(w, map[string]any{"sessions": items, "unreadable": skipped, "speech": l.speechState()})
+}
+
+func (l *library) summaries(ctx context.Context) ([]summary, int, error) {
+	dir, err := os.OpenFile(l.opts.Root, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer dir.Close()
+	// Keep only session summaries. The library can also contain unrelated
+	// files, and navigation can cancel a scan before the directory ends.
+	items := make([]summary, 0)
+	skipped := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		entries, err := dir.ReadDir(128)
+		if err != nil && err != io.EOF {
+			return nil, 0, err
+		}
+		for _, d := range entries {
+			if !d.IsDir() || !visibleID(d.Name()) {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, 0, err
+			}
+			m, err := session.LoadManifest(filepath.Join(l.opts.Root, d.Name()))
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					skipped++
+				}
+				continue
+			}
+			if m.Session != "" {
+				items = append(items, summary{d.Name(), m.App, m.Participant, m.T0EpochMS})
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+	slices.SortFunc(items, func(a, b summary) int {
+		if a.Start == b.Start {
+			return strings.Compare(a.ID, b.ID)
+		}
+		return cmp.Compare(b.Start, a.Start)
+	})
+	return items, skipped, nil
 }
 
 func (l *library) sample(w http.ResponseWriter, r *http.Request) {

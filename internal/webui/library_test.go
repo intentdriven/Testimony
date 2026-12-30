@@ -1,6 +1,7 @@
 package webui_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -406,5 +407,62 @@ func BenchmarkBrowserReviewSnapshot(b *testing.B) {
 		if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"status":"rejected"`) {
 			b.Fatalf("review: %d, %.120s", res.Code, res.Body.String())
 		}
+	}
+}
+
+func makeLibrary(tb testing.TB, count, extra int) http.Handler {
+	tb.Helper()
+	root := tb.TempDir()
+	for i := count; i > 0; i-- {
+		id := fmt.Sprintf("session-%04d", i)
+		dir := filepath.Join(root, id)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			tb.Fatal(err)
+		}
+		if err := session.SaveManifest(dir, session.Manifest{Session: id, T0EpochMS: int64(i%3 + 1)}); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	for i := 0; i < extra; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("notes-%04d", i)), nil, 0600); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	return unlocked(tb, webui.Options{Root: root}, host)
+}
+
+func TestLibraryOrdersEqualStartTimesByDirectory(t *testing.T) {
+	const count = 267
+	h := makeLibrary(t, count, 70)
+	lib := fetch[struct {
+		Sessions []struct {
+			ID    string
+			Start int64 `json:"t0_epoch_ms"`
+		}
+	}](t, h, "GET", "/api/sessions", "")
+	if len(lib.Sessions) != count {
+		t.Fatalf("got %d sessions, want %d", len(lib.Sessions), count)
+	}
+	for i := 1; i < count; i++ {
+		prev, item := lib.Sessions[i-1], lib.Sessions[i]
+		if prev.Start < item.Start || (prev.Start == item.Start && prev.ID >= item.ID) {
+			t.Fatalf("wrong order: %+v before %+v", prev, item)
+		}
+	}
+}
+
+func BenchmarkBrowserLibrary(b *testing.B) {
+	for _, tc := range []struct{ sessions, other int }{{32, 4096}, {512, 0}} {
+		b.Run(fmt.Sprintf("%d_sessions_%d_files", tc.sessions, tc.other), func(b *testing.B) {
+			h := makeLibrary(b, tc.sessions, tc.other)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				w := request(h, "GET", "/api/sessions", "")
+				if w.Code != http.StatusOK || bytes.Count(w.Body.Bytes(), []byte(`"t0_epoch_ms"`)) != tc.sessions {
+					b.Fatal("incomplete library")
+				}
+			}
+		})
 	}
 }
