@@ -20,12 +20,20 @@ function draw(canvas, entries, start, end) {
   ctx.beginPath();
   ctx.roundRect(6, 12, Math.max(0, width - 12), 15, 3);
   ctx.fill();
-  let lastPixel;
+  let lastPixel, speechStart, speechEnd;
   for (const e of entries) {
     if (e.src === 'speech') {
+      const left = x(e.t);
+      const span = Math.max(2, x(e.payload.t1) - left || 2);
+      const from = Math.round(left * ratio);
+      const to = Math.round((left + span) * ratio);
+      // Keep extensions of the current mark, even for identical start times.
+      if (from === speechStart && to <= speechEnd) continue;
+      speechStart = from;
+      speechEnd = to;
       ctx.fillStyle = speech;
       ctx.beginPath();
-      ctx.roundRect(x(e.t), 12, Math.max(2, x(e.payload.t1) - x(e.t) || 2), 15, 3);
+      ctx.roundRect(left, 12, span, 15, 3);
       ctx.fill();
     } else {
       // The timeline is ordered. One mark is enough for all events

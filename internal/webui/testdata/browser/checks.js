@@ -1256,10 +1256,22 @@ async function denseTimeline() {
     kind: 'click', t: 2000 + Math.floor(i / 1000) * 1000, text: 'Settings ' + i, route: '/profile',
   }));
   choose('interaction-file', 'interactions.jsonl', rows.join('\n'));
+  const speech = Array.from({length: 1998}, (_, i) => ({
+    id: 'utt-' + (i + 1000), text: 'Speech ' + i, t0: 3, t1: 3.2,
+  }));
+  speech.push({id: 'utt-2998', text: 'Longer', t0: 3, t1: 4},
+    {id: 'utt-2999', text: 'Separate', t0: 5, t1: 5.1});
+  choose('transcript-file', 'transcript.jsonl', speech.map(line => JSON.stringify(line)).join('\n'));
   get('start-ms').value = 1000;
   const context = CanvasRenderingContext2D.prototype;
   const fill = context.fillRect;
+  const round = context.roundRect;
+  const spans = [];
   let marks = 0;
+  context.roundRect = function(x, y, w, ...args) {
+    if (y === 12 && x > 6) spans.push({x, w});
+    return round.call(this, x, y, w, ...args);
+  };
   context.fillRect = function(...args) { marks++; return fill.call(this, ...args); };
   try {
     click('save-session');
@@ -1270,13 +1282,21 @@ async function denseTimeline() {
     await waitFor(() => timeline.width > width && Math.abs(timeline.width - timeline.clientWidth * devicePixelRatio) < 1,
       'a sharp timeline after resizing');
     check(marks < 100, 'The canvas paints every overlapping event tick on each sidebar frame (' + marks + ')');
+    check(spans.length < 100, 'The canvas repaints coincident speech spans (' + spans.length + ')');
+    check(spans.some(s => s.w > timeline.clientWidth * 0.15) && spans.some(s => s.x > timeline.clientWidth * 0.9),
+      'A longer or separate utterance disappeared from the timeline');
     const entry = get('entry-ev-001');
     click('find-text');
     for (const term of ['set', 'setting', 'settings 0', 'PROFILE', 'settings 1999']) searchTimeline(term);
     check(get('entry-ev-2000')?.innerText.includes('1999') && !get('later'), 'A refined timeline search missed its last result');
+    searchTimeline('speech 1997');
+    check(get('entry-utt-2997') && !get('later'), 'Overlapping speech disappeared from the transcript');
     searchTimeline('');
     check(get('entry-ev-001') && get('later') && !entry.isConnected, 'Clearing a search did not restore the first page');
-  } finally { context.fillRect = fill; }
+  } finally {
+    context.fillRect = fill;
+    context.roundRect = round;
+  }
 }
 
 async function failedRefreshAfterWrite() {
