@@ -60,3 +60,7 @@ badge layout for the GitHub introduction.
 - [GnuPG status records](https://github.com/gpg/gnupg/blob/master/doc/DETAILS)
   describe the signing key, primary key, and validity fields used to
   check the optional media tools.
+- [XTerm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
+  and the [iTerm2 hyperlink reference](https://iterm2.com/documentation-escape-codes.html)
+  describe the terminal controls that surround visible output. A local
+  GNU Coreutils directory listing supplies the hyperlink test case.

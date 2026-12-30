@@ -124,9 +124,11 @@ For programs that support it, turn off colour when you start recording.
 NO_COLOR=1 asciinema rec session.cast
 ```
 
-Reports, model requests and the browser omit complete ANSI colour and
-cursor sequences in [CSI format](../reference/session-directory.md#interactionsjsonl).
-The cast, interaction records and timeline retain these sequences.
+Reports, model requests, and the browser omit complete
+[terminal controls](../reference/session-directory.md#interactionsjsonl)
+for colours, cursor movement, window titles, and hyperlinks. Link labels
+stay visible. The cast, interaction records, and timeline retain the
+original sequences.
 
 ## Check private details before analysis
 

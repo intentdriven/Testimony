@@ -17,8 +17,8 @@ func TestTerminalDisplayInRequestsAndIssueDrafts(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A private parameter, stacked colors, a C1 reset and a cursor control
-	// surround literal bracket text. The final CSI is incomplete.
-	const extra = `{"t":2,"src":"event","id":"ev-002","payload":{"kind":"terminal_output","text":"\u001b[?25l\u001b[1m\u001b[38;5;25m✓ [31m\u009b0m\u001b[1 q\r\n"}}
+	// surround a link label and literal brackets. The final CSI is incomplete.
+	const extra = `{"t":2,"src":"event","id":"ev-002","payload":{"kind":"terminal_output","text":"\u001b]0;HiddenTitle\u0007\u001b[?25l\u001b[1m\u001b[38;5;25m\u001b]8;;HiddenTarget\u001b\\✓\u001b]8;;\u001b\\ [31m\u009b0m\u001b[1 q\r\n"}}
 {"t":2,"src":"event","id":"ev-003","payload":{"kind":"terminal_output","text":"partial\u001b[12"}}
 {"t":2,"src":"event","id":"ev-004","payload":{"kind":"click","text":"\u001b[35mSave"}}
 `

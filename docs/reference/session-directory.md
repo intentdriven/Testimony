@@ -133,7 +133,18 @@ other records byte for byte.
 
 A `terminal_output` record carries `t`, `kind`, and `text` and nothing else. Its `text` ends in a newline for a complete line, may hold several carriage-return-separated frames of a progress line and retains ANSI escape sequences verbatim. A single output event too large for the JSONL line limit is split across consecutive records, each carrying the time of the event whose data it opens with, so concatenating their `text` reproduces the output exactly.
 
-Reports, issue drafts, model requests and the browser omit complete ANSI control sequences introduced by `ESC [` or `U+009B` (CSI) within each `terminal_output` text field. Literal text such as `[34m` remains visible. The browser also filters invisible formatting and displays terminal line breaks as newlines. These display rules leave `terminal.cast`, `interactions.jsonl` and `timeline.jsonl` unchanged.
+Reports, issue drafts, model requests, and the browser omit complete
+terminal controls within each `terminal_output` text field.
+
+- Colour and cursor controls (CSI) begin with `ESC [` or `U+009B`.
+- Window titles and hyperlink metadata (OSC) begin with `ESC ]` or
+  `U+009D` and end on the same line with `BEL`, `ESC \`, or `U+009C`.
+
+Visible link labels and literal text such as `[34m` remain. Incomplete or
+split sequences can leave text in the display. The browser also filters
+invisible formatting and displays terminal line breaks as newlines.
+These rules leave `terminal.cast`, `interactions.jsonl`, and `timeline.jsonl`
+unchanged.
 
 ```json
 {"t":1784300398520,"kind":"terminal_output","text":"ls --color\r\n"}
