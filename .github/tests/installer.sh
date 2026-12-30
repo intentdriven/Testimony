@@ -458,6 +458,7 @@ PATH="$work/brew-bin:$work/detached-bin" /bin/sh choose-speech.sh >log
 grep -Fxq 'brew install whisper.cpp' log || fail "missing current Homebrew speech formula"
 if grep -q 'curl .*ggml-' log; then fail "offered a direct write into the speech cache"; fi
 grep -q 'transcribe-a-recording.md' log || fail "no link to verified multilingual setup"
+if grep -qi 'open Speech setup' log; then fail "advertised Speech setup before checking the installed commands"; fi
 
 # Exercise the Linux architecture mapping and stop at the first local
 # multimedia download. No release or helper archive leaves this fixture.
