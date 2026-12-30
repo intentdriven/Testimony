@@ -609,11 +609,9 @@ dep_asr() {
             brew install whisper.cpp \
                 || { err "brew install whisper.cpp failed; later: brew install whisper.cpp"; return; }
             say ""
-            say "whisper.cpp needs a ggml model. Download once (~1.5 GB), user-local,"
-            say "into a directory '-model NAME' searches:"
-            say "  mkdir -p ~/.cache/whisper.cpp && curl -fL -o ~/.cache/whisper.cpp/ggml-large-v3-turbo.bin \\"
-            say "    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin"
-            say "Then: testimony transcribe -engine whispercpp ...   (-model large-v3-turbo is the default)"
+            say "whisper.cpp needs a model. For Tiny English, open Speech setup in the browser."
+            say "For the default multilingual model (large-v3-turbo), copy the verified download command from"
+            say "  https://github.com/intentdriven/Testimony/blob/main/docs/how-to/transcribe-a-recording.md#whispercpp-segment-level-timestamps"
             ;;
         skip)
             if have brew; then say "Skipped. Later: uv tool install whisperx   or   brew install whisper.cpp"

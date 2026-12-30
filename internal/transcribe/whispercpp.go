@@ -202,5 +202,45 @@ func resolveModel(model string) (string, error) {
 	}) >= 0 {
 		return "", fmt.Errorf("whisper.cpp model %.128q not found. Pass an existing ggml file path via -model", model)
 	}
-	return "", fmt.Errorf("whisper.cpp model %q not found: not a file path, and %s is absent from ~/.cache/whisper.cpp, ~/.cache/whisper, ~/.local/share/whisper.cpp, and ~/models — download it, e.g.\n  curl -fL --create-dirs -o ~/.cache/whisper.cpp/%s https://huggingface.co/ggerganov/whisper.cpp/resolve/main/%s\nor pass an existing ggml file path via -model", model, name, name, name)
+	return "", fmt.Errorf("whisper.cpp model %q not found: not a file path, and %s is absent from ~/.cache/whisper.cpp, ~/.cache/whisper, ~/.local/share/whisper.cpp, and ~/models — download it, e.g.\n%s\nor pass an existing ggml file path via -model", model, name, modelDownload(name))
+}
+
+// Stage the transfer alongside the final file so an interrupted command
+// cannot make a partial model look ready. Only fixed releases have a
+// pinned checksum. A custom model still requires a successful transfer.
+func modelDownload(name string) string {
+	var sum string
+	switch name {
+	case "ggml-large-v3-turbo.bin":
+		sum = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
+	case "ggml-tiny.en.bin":
+		sum = "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f"
+	}
+	var verifier, check string
+	if sum != "" {
+		verifier = `  if command -v shasum >/dev/null 2>&1; then
+    verify() { shasum -a 256 -c -; }
+  elif command -v sha256sum >/dev/null 2>&1; then
+    verify() { sha256sum -c -; }
+  else
+    echo "Install shasum or sha256sum first." >&2
+    exit 1
+  fi
+`
+		check = `  echo "` + sum + `  $tmp" | verify &&
+`
+	}
+	return fmt.Sprintf(`mkdir -p "$HOME/.cache/whisper.cpp" && (
+  cd "$HOME/.cache/whisper.cpp" || exit 1
+  name=%s
+  if [ -e "$name" ] || [ -L "$name" ]; then
+    echo "File exists. Check it or move it aside first." >&2
+    exit 1
+  fi
+%s  tmp=$(mktemp .model.XXXXXX) || exit 1
+  trap 'rm -f "$tmp"' EXIT
+  curl -fL --create-dirs -o "$tmp" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$name" &&
+  test -s "$tmp" &&
+%s  ln "$tmp" "$name"
+)`, name, verifier, check)
 }

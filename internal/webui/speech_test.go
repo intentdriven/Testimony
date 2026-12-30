@@ -103,8 +103,15 @@ curl() {
 shasum() {
   read -r sum file && test -f "$file" && test "$CASE" != mismatch
 }
+sha256sum() {
+  read -r sum file && test -f "$file"
+}
+case "$CASE" in
+  linux) unset -f shasum ;;
+  missing) unset -f shasum sha256sum ;;
+esac
 `
-	for _, scenario := range []string{"interrupted", "mismatch", "occupied", "success"} {
+	for _, scenario := range []string{"interrupted", "mismatch", "occupied", "success", "linux", "missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			home := t.TempDir()
 			dir := filepath.Join(home, "models")
@@ -119,18 +126,18 @@ shasum() {
 			}
 			cmd := exec.Command("sh", "-c", stubs+script)
 			cmd.Env = []string{"HOME=" + home, "PATH=" + tools, "CASE=" + scenario}
-			if out, err := cmd.CombinedOutput(); (err == nil) != (scenario == "success") {
+			if out, err := cmd.CombinedOutput(); (err == nil) != (scenario == "success" || scenario == "linux") {
 				t.Errorf("unexpected command result: %v %.100s", err, out)
 			}
 			calls, _ := os.ReadFile(filepath.Join(home, "calls"))
 			wantCalls := "started\n"
-			if scenario == "occupied" {
+			if scenario == "occupied" || scenario == "missing" {
 				wantCalls = ""
 			}
 			if string(calls) != wantCalls {
 				t.Errorf("download attempts: %q, want %q", calls, wantCalls)
 			}
-			want := map[string]string{"occupied": "existing", "success": "verified"}[scenario]
+			want := map[string]string{"occupied": "existing", "success": "verified", "linux": "verified"}[scenario]
 			files, err := os.ReadDir(dir)
 			if err != nil || len(files) > 1 || (len(files) == 0) != (want == "") {
 				t.Errorf("unexpected model directory contents: %v %v", files, err)

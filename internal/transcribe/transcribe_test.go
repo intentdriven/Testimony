@@ -1943,6 +1943,62 @@ func TestModelCommandsUseOnlySimpleNames(t *testing.T) {
 	}
 }
 
+// Run the printed instructions with an offline transfer and verifier.
+func TestModelGuidanceStagesBeforePublication(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, err := resolveModel("large-v3-turbo")
+	if err == nil {
+		t.Fatal("expected a download hint")
+	}
+	_, recipe, ok := strings.Cut(err.Error(), "\n")
+	if !ok {
+		t.Fatal("missing model command")
+	}
+	recipe, _, _ = strings.Cut(recipe, "\nor pass")
+	const stubs = `
+curl() {
+  echo called >> "$HOME/calls"
+  while [ "$1" != "-o" ]; do shift; done
+  printf model > "$2" && test "$CASE" != interrupted
+}
+shasum() {
+  read -r sum file && test -f "$file" && test "$sum" = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69" && test "$CASE" != mismatch
+}
+sha256sum() { exit 1; }
+`
+	for _, scenario := range []string{"interrupted", "mismatch", "occupied", "success"} {
+		t.Run(scenario, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "Alice's home")
+			dir := filepath.Join(home, ".cache", "whisper.cpp")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			model := filepath.Join(dir, "ggml-large-v3-turbo.bin")
+			if scenario == "occupied" {
+				if err := os.WriteFile(model, []byte("existing"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("sh", "-c", stubs+recipe)
+			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "CASE=" + scenario}
+			if _, err := cmd.CombinedOutput(); (err == nil) != (scenario == "success") {
+				t.Errorf("unexpected command result: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(home, "calls")); (err == nil) != (scenario != "occupied") {
+				t.Error("unexpected transfer count")
+			}
+			want := map[string]string{"occupied": "existing", "success": "model"}[scenario]
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) > 1 || (len(files) == 0) != (want == "") {
+				t.Error("temporary or partial file left behind")
+			}
+			if got, _ := os.ReadFile(model); string(got) != want {
+				t.Errorf("unexpected model contents: %q", got)
+			}
+		})
+	}
+}
+
 // TestWriteOffsetSidecarFailurePreservesPrior pins the atomic sidecar write.
 // The previous truncating write (O_TRUNC, then write) destroyed the prior
 // sidecar's bytes the moment the open succeeded, so a write that failed after

@@ -48,6 +48,8 @@ badge layout for the GitHub introduction.
   supplies the installation command. The
   [Tiny English model metadata](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-tiny.en.bin)
   supplies the size and checksum for the guided download.
+- The [Large v3 Turbo model metadata](https://huggingface.co/ggerganov/whisper.cpp/blob/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-large-v3-turbo.bin)
+  supplies the SHA-256 checksum for the multilingual model.
 - [MDN on display capture](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getDisplayMedia)
   and [recording media](https://developer.mozilla.org/en-US/docs/Web/API/MediaRecorder/dataavailable_event)
   inform the surface chooser and the handling of recorded chunks.

@@ -10,10 +10,18 @@ const download = `mkdir -p "$HOME/models" && (
     echo "File exists. Check setup or move it aside first." >&2
     exit 1
   fi
+  if command -v shasum >/dev/null 2>&1; then
+    verify() { shasum -a 256 -c -; }
+  elif command -v sha256sum >/dev/null 2>&1; then
+    verify() { sha256sum -c -; }
+  else
+    echo "Install shasum or sha256sum first." >&2
+    exit 1
+  fi
   tmp=$(mktemp .tiny.XXXXXX) || exit 1
   trap 'rm -f "$tmp"' EXIT
   curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin -o "$tmp" &&
-  echo "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f  $tmp" | shasum -a 256 -c - &&
+  echo "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f  $tmp" | verify &&
   ln "$tmp" "$name"
 )`;
 

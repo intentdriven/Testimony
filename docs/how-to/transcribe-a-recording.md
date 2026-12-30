@@ -36,11 +36,33 @@ The browser and CLI both support whisper.cpp. With Homebrew, install it
 using `brew install whisper.cpp`. You also need a model file. The
 [browser guide](use-the-local-interface.md#transcribe-on-this-computer)
 covers setting up Tiny English.
-For the default multilingual model, download the file if it is missing.
+For the default multilingual model, paste this block into a terminal.
+It checks the download with `shasum` or `sha256sum` before saving it.
+If a file already exists, check it or move it aside before downloading.
 
 ```sh
-curl -fL --create-dirs -o ~/.cache/whisper.cpp/ggml-large-v3-turbo.bin \
-  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+mkdir -p "$HOME/.cache/whisper.cpp" && (
+  cd "$HOME/.cache/whisper.cpp" || exit 1
+  name=ggml-large-v3-turbo.bin
+  if [ -e "$name" ] || [ -L "$name" ]; then
+    echo "File exists. Check it or move it aside first." >&2
+    exit 1
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    verify() { shasum -a 256 -c -; }
+  elif command -v sha256sum >/dev/null 2>&1; then
+    verify() { sha256sum -c -; }
+  else
+    echo "Install shasum or sha256sum first." >&2
+    exit 1
+  fi
+  tmp=$(mktemp .model.XXXXXX) || exit 1
+  trap 'rm -f "$tmp"' EXIT
+  curl -fL --create-dirs -o "$tmp" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$name" &&
+  test -s "$tmp" &&
+  echo "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69  $tmp" | verify &&
+  ln "$tmp" "$name"
+)
 ```
 
 Add `-engine whispercpp` to select this engine. For `-model NAME`,
