@@ -145,6 +145,22 @@ func TestCheckedAliasesUseOneSource(t *testing.T) {
 	}
 }
 
+func BenchmarkRejectOversizedSource(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "large.go")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.Truncate(path, session.MaxJSONLBytes+1); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := countLines(path); err == nil {
+			b.Fatal("accepted oversized source")
+		}
+	}
+}
+
 func BenchmarkCountSourceLines(b *testing.B) {
 	path := filepath.Join(b.TempDir(), "source.txt")
 	if err := os.WriteFile(path, []byte(strings.Repeat("line of source code\n", 100)), 0600); err != nil {

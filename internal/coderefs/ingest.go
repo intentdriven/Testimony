@@ -245,6 +245,8 @@ func escapes(root, target string) bool {
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+var errLineCheckSize = fmt.Errorf("file exceeds %d bytes, the bound for a line check; omit line to reference the file alone", session.MaxJSONLBytes)
+
 // countLines counts the lines of the regular file at full — `\n`-terminated
 // lines plus an unterminated last line — reading at most session.MaxJSONLBytes,
 // streamed through a fixed buffer so nothing near that size is held. A file
@@ -252,11 +254,14 @@ func escapes(root, target string) bool {
 // bound is the one every session reader already scans to, and a reference into
 // a file that size can name the file without a line.
 func countLines(full string) (int, error) {
-	f, err := session.OpenFileNoFollowRead(full)
+	f, size, err := session.OpenFileNoFollowReadSize(full)
 	if err != nil {
 		return 0, err
 	}
 	defer f.Close()
+	if size > session.MaxJSONLBytes {
+		return 0, errLineCheckSize
+	}
 	var (
 		n     int
 		total int64
@@ -279,7 +284,7 @@ func countLines(full string) (int, error) {
 		}
 	}
 	if total > session.MaxJSONLBytes {
-		return 0, fmt.Errorf("file exceeds %d bytes, the bound for a line check; omit line to reference the file alone", session.MaxJSONLBytes)
+		return 0, errLineCheckSize
 	}
 	if last != '\n' {
 		n++

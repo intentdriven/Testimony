@@ -306,15 +306,14 @@ func snippet(root repoRoot, r Ref) []string {
 	if err != nil {
 		return []string{"(source unavailable: " + session.SafeText(err.Error()) + ")"}
 	}
-	f, err := session.OpenFileNoFollowRead(full)
+	f, size, err := session.OpenFileNoFollowReadSize(full)
 	if err != nil {
 		return []string{"(source unavailable: " + session.SafeText(err.Error()) + ")"}
 	}
 	defer f.Close()
 	// Enforce the whole-file limit on the opened file even when the requested
 	// context is at the top. Only read through the last line we need.
-	info, err := f.Stat()
-	if err != nil || info.Size() > session.MaxJSONLBytes {
+	if size > session.MaxJSONLBytes {
 		return []string{"(source unavailable: file too large to show)"}
 	}
 	input := &io.LimitedReader{R: f, N: session.MaxJSONLBytes + 1}

@@ -301,8 +301,14 @@ func OpenFileNoFollow(path string, flag int, perm os.FileMode) (*os.File, error)
 // followed out of the session directory. The caller owns the returned file and
 // must Close it.
 func OpenFileNoFollowRead(path string) (*os.File, error) {
-	f, _, err := openNoFollow(path, os.O_RDONLY, 0, "read")
+	f, _, err := OpenFileNoFollowReadSize(path)
 	return f, err
+}
+
+// OpenFileNoFollowReadSize also returns the size checked on the open
+// descriptor. Keep a read limit for files that grow after this check.
+func OpenFileNoFollowReadSize(path string) (*os.File, int64, error) {
+	return openNoFollow(path, os.O_RDONLY, 0, "read")
 }
 
 // ErrFileTooLarge means ReadFileNoFollow refused a file over the given limit.
@@ -312,7 +318,7 @@ var ErrFileTooLarge = errors.New("file exceeds read limit")
 // space for ReadFrom's EOF probe using the size from the open descriptor.
 // Reading one byte past the cap still detects growth after the size check.
 func ReadFileNoFollow(path string, limit int) ([]byte, error) {
-	f, size, err := openNoFollow(path, os.O_RDONLY, 0, "read")
+	f, size, err := OpenFileNoFollowReadSize(path)
 	if err != nil {
 		return nil, err
 	}
@@ -836,7 +842,7 @@ func readJSONL[T any](path string, plain bool, visit func(*T, int, int64, int64)
 	// artefacts are attacker-controllable when the session was exchanged, and a
 	// FIFO planted at one would block os.Open in open(2) for ever waiting for a
 	// writer, hanging merge, report, or analyze on a session merely received.
-	f, size, err := openNoFollow(path, os.O_RDONLY, 0, "read")
+	f, size, err := OpenFileNoFollowReadSize(path)
 	if err != nil {
 		return nil, err
 	}
