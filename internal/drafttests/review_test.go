@@ -202,6 +202,25 @@ func TestEditRejectsRepeatedFields(t *testing.T) {
 	}
 }
 
+func TestEditLimitsStepAllocations(t *testing.T) {
+	const count = 8192
+	edit := `{"steps":[` + strings.Repeat(`"Open settings",`, count-1) + `"Save"]}`
+	want := fmt.Sprintf("steps lists %d entries, exceeding the limit of %d", count, maxSteps)
+	allocs := testing.AllocsPerRun(3, func() {
+		if _, err := ParseEdit(strings.NewReader(edit)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("overlong edit: got %v, want %q", err, want)
+		}
+	})
+	if allocs >= count/2 {
+		t.Fatalf("allocated per step before refusing edit: %.0f allocations", allocs)
+	}
+	for _, data := range []string{`{"steps":["a"],"Steps":["b"]}`, `{"steps":null}`, `{"steps":[true]}`} {
+		if _, err := ParseEdit(strings.NewReader(data)); err == nil {
+			t.Errorf("accepted %s", data)
+		}
+	}
+}
+
 func TestEditRejectsEmptyAndWeakMembers(t *testing.T) {
 	cases := []struct{ name, payload, want string }{
 		{"no members", `{}`, "edit names no field"},

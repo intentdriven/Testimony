@@ -160,7 +160,22 @@ func ParseEdit(r io.Reader) (*Edit, error) {
 		case "title":
 			err = readEditField(dec, &e.Title)
 		case "steps":
-			err = readEditField(dec, &e.Steps)
+			if e.Steps != nil {
+				err = errors.New("duplicate field")
+				break
+			}
+			steps := session.AnswerStrings{Limit: maxSteps}
+			if err = dec.Decode(&steps); err != nil {
+				break
+			}
+			if steps.OverLimit != 0 {
+				return nil, tooManySteps(steps.OverLimit)
+			}
+			if steps.Values == nil {
+				err = errors.New("cannot be null")
+				break
+			}
+			e.Steps = &steps.Values
 		case "expected":
 			err = readEditField(dec, &e.Expected)
 		case "observed":
@@ -199,6 +214,10 @@ func readEditField[T any](dec *json.Decoder, field **T) error {
 	return nil
 }
 
+func tooManySteps(count int) error {
+	return fmt.Errorf("edit: steps lists %d entries, exceeding the limit of %d", count, maxSteps)
+}
+
 // checkEdit holds each present member of an edit to the draft rule for that
 // field, so a replacement can never be weaker than what it replaces.
 func checkEdit(e *Edit) error {
@@ -220,7 +239,7 @@ func checkEdit(e *Edit) error {
 			return fmt.Errorf("edit: steps must be non-empty")
 		}
 		if len(steps) > maxSteps {
-			return fmt.Errorf("edit: steps lists %d entries, exceeding the limit of %d", len(steps), maxSteps)
+			return tooManySteps(len(steps))
 		}
 		for i, s := range steps {
 			if strings.TrimSpace(session.SafeText(s)) == "" {
@@ -398,7 +417,7 @@ func promptEdit(w *session.Prompt, d Draft) (*Edit, error) {
 	// Checked here rather than left to checkEdit, which can only see the truncated
 	// slice. The message is checkEdit's, so both paths refuse in one voice.
 	if typed > maxSteps {
-		return nil, fmt.Errorf("edit: steps lists %d entries, exceeding the limit of %d", typed, maxSteps)
+		return nil, tooManySteps(typed)
 	}
 	if len(steps) > 0 {
 		e.Steps = &steps
