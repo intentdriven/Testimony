@@ -1387,6 +1387,12 @@ async function exercise() {
   if (location.search === '?navigation') return retryAfterWrite('merge', '/merge', 'entry-ev-001');
   if (location.search === '?existing') {
     await waitFor(() => get('merge'), 'an unmerged CLI session');
+    const {date} = await import('./ui.js');
+    for (const full of [false, true]) {
+      const expected = new Date(2000).toLocaleDateString(undefined, {day:'numeric', month:full ? 'long' : 'short', year:'numeric'});
+      check(date(2000, full) === expected && date(0, full) === 'Date unknown' && date(1e20, full) === 'Date unknown',
+        'Local session dates changed format or accepted an invalid date');
+    }
     const owner = location.hash.slice(1);
     const other = document.querySelector('.session:not([aria-current])').title;
     const mergeRequest = window.fetch;

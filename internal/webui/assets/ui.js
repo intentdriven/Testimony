@@ -216,9 +216,13 @@ export function clock(time) {
   return (time < 0 && seconds ? '−' : '') + pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60);
 }
 
+const dateFormats = {};
 export function date(ms, full = false) {
-  if (!ms || isNaN(new Date(ms))) return 'Date unknown';
-  return new Date(ms).toLocaleDateString(undefined, {day: 'numeric', month: full ? 'long' : 'short', year: 'numeric'});
+  const value = new Date(ms);
+  if (!ms || isNaN(value)) return 'Date unknown';
+  const month = full ? 'long' : 'short';
+  dateFormats[month] ??= new Intl.DateTimeFormat(undefined, {day: 'numeric', month, year: 'numeric'});
+  return dateFormats[month].format(value);
 }
 
 let timer;
