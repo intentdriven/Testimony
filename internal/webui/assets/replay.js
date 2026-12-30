@@ -16,14 +16,33 @@ export function replay(session, links, position, entry, rate) {
   slider.step = 'any';
   const toggle = button('clip-play', 'Play', 'play', () => video.paused ? play() : pause(), icon('play'));
   const narration = button('narration', 'Narration', 'text-btn', () => {
-    audible = !audible;
-    narration.setAttribute('aria-pressed', String(audible));
+    setNarration(!audible);
     align();
   }, icon('mic', 16), 'Narration');
   narration.setAttribute('aria-pressed', 'true');
   const controls = el('div', 'clip-controls row', toggle, time, slider, voice && narration);
   let audible = !!voice, playing = false, closed = false, frame;
   let [start, end] = entry?.payload.window ?? [0, Infinity];
+  let videoBlocked = false, voiceBlocked = false;
+
+  // A successful retry clears only its own prompt. Other guidance can
+  // still apply, in particular for recordings without a duration.
+  function guidance() {
+    if (closed || video.error || !(end > start)) return;
+    let hint = '';
+    if (videoBlocked) hint = 'Press Play to start the video.';
+    else if (voice?.error) hint = 'The microphone recording is unavailable. You can still watch the video.';
+    else if (voiceBlocked) hint = 'Turn on narration to hear the microphone.';
+    else if (video.controls) hint = 'The duration is unavailable. Use the video controls to play the recording.';
+    if (message.textContent !== hint) message.textContent = hint;
+  }
+
+  function setNarration(enabled, blocked = false) {
+    audible = enabled;
+    voiceBlocked = blocked;
+    narration.setAttribute('aria-pressed', String(enabled));
+    guidance();
+  }
 
   function suspend() {
     playing = false;
@@ -42,9 +61,10 @@ export function replay(session, links, position, entry, rate) {
     if (closed || toggle.disabled) return;
     if (video.ended || video.currentTime >= end) video.currentTime = start;
     video.play().catch(error => {
-      if (!closed && error.name !== 'AbortError' && !video.error) {
+      if (!closed && error.name !== 'AbortError' && !video.error && video.paused) {
         pause();
-        message.textContent = 'Press Play to start the video.';
+        videoBlocked = true;
+        guidance();
       }
     });
   }
@@ -59,10 +79,8 @@ export function replay(session, links, position, entry, rate) {
     if (!voice.seeking && (voice.paused || Math.abs(voice.currentTime - target) > 0.18)) voice.currentTime = target;
     if (voice.paused) {
       voice.play().catch(error => {
-        if (closed || error.name === 'AbortError') return;
-        audible = false;
-        narration.setAttribute('aria-pressed', 'false');
-        message.textContent = 'Turn on narration to hear the microphone.';
+        if (closed || error.name === 'AbortError' || voice.error || !voice.paused) return;
+        setNarration(false, true);
       });
     }
   }
@@ -116,8 +134,8 @@ export function replay(session, links, position, entry, rate) {
       return;
     }
     if (!Number.isFinite(end)) {
-      message.textContent = 'The duration is unavailable. Use the video controls to play the recording.';
       video.controls = true;
+      guidance();
       toggle.hidden = time.hidden = slider.hidden = true;
       controls.hidden = !voice;
       return;
@@ -132,6 +150,8 @@ export function replay(session, links, position, entry, rate) {
   video.onplaying = () => {
     if (closed || video.paused) return;
     playing = true;
+    videoBlocked = false;
+    guidance();
     toggle.replaceChildren(icon('pause'));
     toggle.setAttribute('aria-label', 'Pause');
     cancelAnimationFrame(frame);
@@ -148,11 +168,15 @@ export function replay(session, links, position, entry, rate) {
     message.textContent = 'This browser cannot play the screen recording. Try another browser or open the original file.';
   };
   if (voice) {
+    // The browser's own controls can change the rate during playback.
+    video.onratechange = () => {
+      if (!closed) voice.playbackRate = video.playbackRate;
+    };
     voice.onloadedmetadata = align;
     voice.onerror = () => {
       if (closed) return;
+      setNarration(false);
       narration.disabled = true;
-      message.textContent = 'The microphone recording is unavailable. You can still watch the video.';
     };
     voice.defaultPlaybackRate = voice.playbackRate = rate;
     voice.src = links.audio;

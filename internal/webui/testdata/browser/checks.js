@@ -764,6 +764,10 @@ async function recordScreen() {
     check(get('narration').offsetWidth > 0, 'No way to mute narration with the native video controls');
     await get('movie').play();
     await waitFor(() => !alt.paused, 'fallback narration');
+    get('movie').playbackRate = 0.75;
+    await waitFor(() => alt.playbackRate === 0.75, 'narration following native playback speed');
+    check(document.querySelector('dialog[open] [role="status"]').textContent.includes('video controls'),
+      'Native playback lost the duration guidance');
     click('narration');
     check(alt.paused && !get('movie').paused, 'Narration switch did not mute only the microphone');
   } finally {
@@ -821,6 +825,43 @@ function checkMedia(audio, video) {
   check(parseFloat(privacy.borderRadius) >= 12 && privacy.backgroundColor !== 'rgba(0, 0, 0, 0)', 'Missing privacy pill');
 }
 
+async function replayRecovery() {
+  // Simulate a browser that requires a gesture for one of the tracks.
+  const original = HTMLMediaElement.prototype.play;
+  const hint = () => document.querySelector('dialog[open] [role="status"]')?.textContent;
+  for (const [track, prompt, action] of [['VIDEO', 'Press Play', 'clip-play'], ['AUDIO', 'Turn on narration', 'narration']]) {
+    HTMLMediaElement.prototype.play = function () {
+      if (this.closest('dialog') && this.tagName === track) {
+        return Promise.reject(new DOMException('User gesture required', 'NotAllowedError'));
+      }
+      return original.call(this);
+    };
+    try {
+      click('watch-screen');
+      await waitFor(() => hint()?.includes(prompt), 'blocked ' + track);
+    } finally {
+      HTMLMediaElement.prototype.play = original;
+    }
+    if (track === 'AUDIO') click('clip-play');
+    click(action);
+    if (track === 'AUDIO') {
+      check(get('movie').paused && !hint() && get('narration').getAttribute('aria-pressed') === 'true',
+        'Paused video asks to turn on enabled narration');
+      click('clip-play');
+    }
+    const voice = document.querySelector('dialog[open] audio');
+    await waitFor(() => !voice.paused && !get('movie').paused && !hint(), 'clear advice after resuming ' + track);
+    if (track === 'AUDIO') {
+      voice.src = '/'; // A real response that cannot be decoded as a recording.
+      voice.load();
+      await waitFor(() => get('narration').disabled && hint()?.includes('unavailable'), 'unavailable microphone');
+      check(get('narration').getAttribute('aria-pressed') === 'false' && !get('movie').paused,
+        'Unavailable narration remains on or interrupts video');
+    }
+    await dismissDialog();
+  }
+}
+
 async function sampleReplay() {
   checkMedia(true, true);
   check(get('watch-screen') && !document.querySelector('video'), 'Screen replay must wait for a request');
@@ -861,6 +902,7 @@ async function sampleReplay() {
     'Seeking forward and backward shows the wrong sample screen');
   check(get('seek').value === position, 'The session kept playing behind the video');
   await dismissDialog();
+  await replayRecovery();
 }
 
 async function nearbyActions() {
