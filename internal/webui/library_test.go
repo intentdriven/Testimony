@@ -180,6 +180,27 @@ func TestOpenOfflineSample(t *testing.T) {
 	}
 }
 
+func TestRejectAmbiguousReview(t *testing.T) {
+	root := t.TempDir()
+	h := unlocked(t, webui.Options{Root: root}, host)
+	path := sampleSession(t, h)
+	before := fetch[workspace](t, h, "GET", path, "")
+	base := `{"revision":"` + before.Revision + `","finding":"F-002","verdict":"confirmed"`
+	for _, body := range []string{
+		base + `,"Verdict":"rejected"}`,
+		base + `,"f\u0069nding":"F-003"}`,
+		base + `,"revision":"` + before.Revision + `"}`,
+		base + `} {}`, base + `}` + strings.Repeat(" ", 4096),
+	} {
+		if got := request(h, "POST", path+"/review", body).Code; got != http.StatusBadRequest {
+			t.Errorf("ambiguous or oversized decision returned %d", got)
+		}
+		if fetch[workspace](t, h, "GET", path, "").Revision != before.Revision {
+			t.Fatal("a refused decision changed the findings")
+		}
+	}
+}
+
 func TestReviewCurrentEvidence(t *testing.T) {
 	root := t.TempDir()
 	h := unlocked(t, webui.Options{Root: root}, host)

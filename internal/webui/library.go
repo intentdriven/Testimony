@@ -1,9 +1,7 @@
 package webui
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -289,9 +287,7 @@ type reviewDecision struct{ Revision, Finding, Verdict string }
 
 func (l *library) review(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
 	var decision reviewDecision
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&decision) != nil || dec.Decode(new(any)) != io.EOF || decision.Revision == "" || !analyze.IsFindingID(decision.Finding) {
+	if !readFormObject(r.Body, 4096, &decision) || decision.Revision == "" || !analyze.IsFindingID(decision.Finding) {
 		http.Error(w, "Choose a finding and a verdict.", 400)
 		return
 	}

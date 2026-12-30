@@ -97,6 +97,25 @@ func TestImportAlignedEvidence(t *testing.T) {
 	}
 }
 
+func TestRejectAmbiguousImportDetails(t *testing.T) {
+	for _, meta := range []string{
+		`{"participant":"Alice","Participant":"Bob"}`,
+		`{"offset_seconds":0,"offset_\u0073econds":10}`,
+		`{"t0_epoch_ms":1000,"t0_epoch_ms":2000}`,
+		`null`, `{}{}`, "{}" + string(bytes.Repeat([]byte(" "), 16<<10)),
+	} {
+		root := t.TempDir()
+		h := unlocked(t, webui.Options{Root: root}, host)
+		w := upload(t, h, meta, map[string]string{"audio": "00"})
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("ambiguous or oversized details returned %d", w.Code)
+		}
+		if dirs, err := os.ReadDir(root); err != nil || len(dirs) != 0 {
+			t.Errorf("unexpected import after refusal: %d entries, %v", len(dirs), err)
+		}
+	}
+}
+
 func TestIncompleteImportLeavesLibraryAlone(t *testing.T) {
 	root := t.TempDir()
 	h := unlocked(t, webui.Options{Root: root}, host)

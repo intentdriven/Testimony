@@ -3,7 +3,6 @@ package webui
 import (
 	"bufio"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -115,10 +114,7 @@ func readUpload(r *http.Request, stage string) (session.Manifest, []string, erro
 		}
 		seen[name] = true
 		if name == "meta" {
-			limited := &io.LimitedReader{R: part, N: maxMetaBytes + 1}
-			dec := json.NewDecoder(limited)
-			dec.DisallowUnknownFields()
-			if dec.Decode(&meta) != nil || dec.Decode(new(any)) != io.EOF || limited.N == 0 || meta.Start < 0 || meta.Start > 253402300799999 {
+			if !readFormObject(part, maxMetaBytes, &meta) || meta.Start < 0 || meta.Start > 253402300799999 {
 				return m, nil, errors.New("Check the session details and the start time.")
 			}
 			continue

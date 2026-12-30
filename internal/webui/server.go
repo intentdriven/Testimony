@@ -2,6 +2,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -186,6 +187,17 @@ func sendDocument(w http.ResponseWriter, r *http.Request, mediaType, name, text 
 	// CopyN allows the HTTP writer to pull bounded blocks even when
 	// the reader implements WriterTo with a single large string write.
 	io.CopyN(w, strings.NewReader(text), int64(len(text)))
+}
+
+// readFormObject accepts a single bounded object with the same strict
+// field and duplicate-key checks as an individual model answer record.
+func readFormObject(r io.Reader, limit int64, dst any) bool {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return false
+	}
+	data = bytes.Trim(data, " \t\r\n")
+	return len(data) > 0 && data[0] == '{' && json.Valid(data) && session.DecodeAnswerRecord(data, dst) == nil
 }
 
 func sendJSON(w http.ResponseWriter, v any) {
