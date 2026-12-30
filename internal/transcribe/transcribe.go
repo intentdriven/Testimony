@@ -82,6 +82,9 @@ func NewTranscript(ctx context.Context, dir, model, language string) (int, error
 // ErrExistingEvidence means the session already has a transcript or findings.
 var ErrExistingEvidence = errors.New("this session already contains evidence that a new transcription would replace")
 
+// ErrTimelineOutput identifies a blocked timeline destination before recognition.
+var ErrTimelineOutput = errors.New("write timeline")
+
 func run(ctx context.Context, opts Options, newOnly bool) (int, error) {
 	// Default the log sink as record.Run does, so a caller that leaves Log nil
 	// gets progress on stderr instead of a panic at the first status line.
@@ -132,7 +135,7 @@ func run(ctx context.Context, opts Options, newOnly bool) (int, error) {
 	if newOnly {
 		// The browser publishes a matching timeline in the same operation.
 		if _, err := session.CheckOutput(filepath.Join(opts.SessionDir, session.TimelineFile)); err != nil {
-			return 0, fmt.Errorf("write timeline: %w", err)
+			return 0, fmt.Errorf("%w: %w", ErrTimelineOutput, err)
 		}
 	}
 

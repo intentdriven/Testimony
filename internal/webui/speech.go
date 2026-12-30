@@ -79,6 +79,10 @@ func (l *library) transcribe(w http.ResponseWriter, r *http.Request, dir string,
 		http.Error(w, err.Error(), 409)
 		return
 	}
+	if errors.Is(err, transcribe.ErrTimelineOutput) {
+		http.Error(w, "Check that timeline.jsonl is writable in the session folder. Your audio is still saved.", http.StatusUnprocessableEntity)
+		return
+	}
 	if err != nil {
 		http.Error(w, "Could not transcribe. Check the recording, language and local model. Your audio is still saved.", 422)
 		return

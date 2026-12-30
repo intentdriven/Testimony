@@ -220,6 +220,37 @@ printf '%s' '{"transcription":[{"offsets":{"from":100,"to":560},"text":" Testing
 	}
 }
 
+func TestTranscribeExplainsReadOnlyTimeline(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("SPEECH_MARKER", marker)
+	h := speechLibraryAt(t, root, `: > "$SPEECH_MARKER"
+`+speechFixture)
+	path := create(t, h, `{"t0_epoch_ms":1000}`, map[string]string{
+		"audio": strings.Repeat("\x00", 32000), "interactions": `{"kind":"click","t":1400}`,
+	})
+	dir := filepath.Join(root, filepath.Base(path))
+	file := filepath.Join(dir, "timeline.jsonl")
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0400); err != nil {
+		t.Fatal(err)
+	}
+	w := request(h, "POST", path+"/transcribe", "")
+	msg := w.Body.String()
+	if w.Code != 422 || !strings.Contains(msg, "timeline.jsonl") || !strings.Contains(msg, "writable") || strings.Contains(msg, root) {
+		t.Errorf("missing safe output guidance: status %d", w.Code)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Error("started recognition despite the blocked destination")
+	}
+	if after, err := os.ReadFile(file); err != nil || string(after) != string(before) {
+		t.Error("changed the read-only timeline")
+	}
+}
+
 func TestTranscribeAudioAfterEmptyCLIMerge(t *testing.T) {
 	root := t.TempDir()
 	h := speechLibraryAt(t, root, speechFixture)
