@@ -106,10 +106,10 @@ jobs:
       - name: Version-stamp ldflags check
         run: |
           set -euo pipefail
-          go build -o /tmp/testimony-stamp-check \
+          go build -o "$RUNNER_TEMP/testimony-stamp-check" \
             -ldflags "-X github.com/intentdriven/Testimony/internal/cli.Version=vTEST" \
             ./cmd/testimony
-          got="$(/tmp/testimony-stamp-check version)"
+          got="$("$RUNNER_TEMP/testimony-stamp-check" version)"
           if [ "$got" != "testimony vTEST" ]; then
             echo "version-stamp ldflags had no effect: got \"$got\", want \"testimony vTEST\" — internal/cli.Version or the module path may have moved" >&2
             exit 1
@@ -125,8 +125,8 @@ jobs:
           # draft-tests -render first: it reads manifest.json, findings.jsonl and
           # tests.jsonl only, so it needs no merged timeline and proves the bundled
           # tests.jsonl still renders the accepted plan before merge writes anything.
-          ./testimony draft-tests -render -session examples/sample-session | tee /tmp/tests-plan.md
-          grep -q "T-001" /tmp/tests-plan.md
+          ./testimony draft-tests -render -session examples/sample-session | tee "$RUNNER_TEMP/tests-plan.md"
+          grep -q "T-001" "$RUNNER_TEMP/tests-plan.md"
           ./testimony merge -session examples/sample-session
           ./testimony report -session examples/sample-session
           test -s examples/sample-session/timeline.jsonl
@@ -158,18 +158,18 @@ jobs:
           # The drafting request needs the merged timeline (each confirmed finding
           # carries its event window), so it runs after merge: exit 0 proves the
           # sample still has a confirmed finding to draft from.
-          ./testimony draft-tests -session examples/sample-session > /tmp/tests-request.md
-          grep -q "testimony-testdraft/v1" /tmp/tests-request.md
+          ./testimony draft-tests -session examples/sample-session > "$RUNNER_TEMP/tests-request.md"
+          grep -q "testimony-testdraft/v1" "$RUNNER_TEMP/tests-request.md"
           # The mapping layer over the same merged timeline: render proves the
           # bundled refs.jsonl still renders an issue draft for F-001 with its
           # accepted reference, and emit proves the sample still has a confirmed
           # anchored finding to map and carries the repository path handed to it.
-          ./testimony map -render -session examples/sample-session | tee /tmp/issues.md
-          grep -q "## F-001" /tmp/issues.md
-          grep -q "ProfileForm.tsx:46\` (owner) — accepted" /tmp/issues.md
-          ./testimony map -session examples/sample-session -repo internal/coderefs/testdata/repo > /tmp/map-request.md
-          grep -q "testimony-coderefs/v1" /tmp/map-request.md
-          grep -q "internal/coderefs/testdata/repo" /tmp/map-request.md
+          ./testimony map -render -session examples/sample-session | tee "$RUNNER_TEMP/issues.md"
+          grep -q "## F-001" "$RUNNER_TEMP/issues.md"
+          grep -q "ProfileForm.tsx:46\` (owner) — accepted" "$RUNNER_TEMP/issues.md"
+          ./testimony map -session examples/sample-session -repo internal/coderefs/testdata/repo > "$RUNNER_TEMP/map-request.md"
+          grep -q "testimony-coderefs/v1" "$RUNNER_TEMP/map-request.md"
+          grep -q "internal/coderefs/testdata/repo" "$RUNNER_TEMP/map-request.md"
           # The counts line above catches events going missing from the merge,
           # but not a windowing/attachment regression: report's header counts are
           # raw entry counts, computed before the join, so they stay "10 · 10"
@@ -206,14 +206,14 @@ jobs:
           grep -q "derived: cast header timestamp" "$s/stderr.txt"
           grep -q "dropped 2 input (i) event(s)" "$s/stderr.txt"
           # Diagnostics stay off the stream a caller pipes.
-          ! grep -q "offset:" "$s/stdout.txt"
+          if grep -q "offset:" "$s/stdout.txt"; then exit 1; fi
           # The archive is the one place the byte-for-byte claim is made.
           cmp internal/cast/testdata/v2.cast "$s/terminal.cast"
           grep -q '"kind":"terminal_output"' "$s/interactions.jsonl"
           # The keystroke-echoed command is one record, not one per keystroke.
           grep -q 'ls --color' "$s/interactions.jsonl"
           # An input event must never reach the derived text.
-          ! grep -q '"text":"l"' "$s/interactions.jsonl"
+          if grep -q '"text":"l"' "$s/interactions.jsonl"; then exit 1; fi
           # A bare re-import reads the archived cast and rewrites the same bytes.
           cp "$s/interactions.jsonl" "$s/first.jsonl"
           ./testimony import -session "$s" > /dev/null 2>&1
