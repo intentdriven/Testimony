@@ -1,5 +1,6 @@
 ---
 id: itd-1
+impact: additive
 slug: record-command
 spec_id: spc-1
 severity: major

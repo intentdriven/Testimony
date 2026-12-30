@@ -1,5 +1,6 @@
 ---
 id: itd-2
+impact: additive
 slug: analysis-findings
 spec_id: spc-2
 severity: major

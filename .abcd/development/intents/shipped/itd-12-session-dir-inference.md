@@ -1,5 +1,6 @@
 ---
 id: itd-12
+impact: additive
 slug: session-dir-inference
 spec_id: spc-2609120417292267
 kind: standalone

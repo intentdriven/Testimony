@@ -1,5 +1,6 @@
 ---
 id: itd-10
+impact: breaking
 slug: fixed-session-location
 spec_id: spc-2609150752365788
 kind: standalone

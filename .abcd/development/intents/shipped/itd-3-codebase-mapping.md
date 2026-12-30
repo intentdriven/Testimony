@@ -1,5 +1,6 @@
 ---
 id: itd-3
+impact: additive
 slug: codebase-mapping
 spec_id: spc-2609152218094570
 kind: standalone

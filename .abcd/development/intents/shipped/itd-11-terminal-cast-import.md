@@ -1,5 +1,6 @@
 ---
 id: itd-11
+impact: additive
 slug: terminal-cast-import
 spec_id: spc-2609120417486971
 kind: standalone
