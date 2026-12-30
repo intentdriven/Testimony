@@ -57,6 +57,15 @@ func TestIngestIndexesWithoutKeepingTimelineRows(t *testing.T) {
 	}
 }
 
+func indexSessionTimeline(dir string) (timelineIndex, error) {
+	input, err := session.OpenRecordSource(filepath.Join(dir, session.TimelineFile))
+	if err != nil {
+		return timelineIndex{}, session.TimelineReadError(dir, err)
+	}
+	defer input.Close()
+	return indexTimeline(input)
+}
+
 func BenchmarkTimelineForIngest(b *testing.B) {
 	dir := b.TempDir()
 	var rows strings.Builder
@@ -69,7 +78,7 @@ func BenchmarkTimelineForIngest(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		idx, err := indexTimeline(dir)
+		idx, err := indexSessionTimeline(dir)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -133,7 +142,7 @@ func TestTimelineStatusMatchesFullReader(t *testing.T) {
 				t.Fatal(err)
 			}
 			want, wantErr := LoadTimeline(dir)
-			if _, indexErr := indexTimeline(dir); fmt.Sprint(indexErr) != fmt.Sprint(wantErr) {
+			if _, indexErr := indexSessionTimeline(dir); fmt.Sprint(indexErr) != fmt.Sprint(wantErr) {
 				t.Fatalf("index error %v vs %v", indexErr, wantErr)
 			}
 			ready, _, err := TimelineStatus(dir, session.Manifest{})
@@ -141,5 +150,23 @@ func TestTimelineStatusMatchesFullReader(t *testing.T) {
 				t.Fatalf("status %v, %v vs %d entries, %v", ready, err, len(want), wantErr)
 			}
 		})
+	}
+}
+
+func TestIndexReadsThePinnedTimeline(t *testing.T) {
+	dir := writeSession(t, timelineFixture)
+	path := filepath.Join(dir, session.TimelineFile)
+	input, err := session.OpenRecordSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	replacement := `{"t":60,"src":"event","id":"other","payload":{"kind":"click"}}`
+	if err := session.WriteStringAtomicNoFollow(path, replacement, 0600); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := indexTimeline(input)
+	if err != nil || idx.positions["utt-004"] != 1 || idx.positions["other"] != 0 {
+		t.Fatalf("index does not describe the checked file: %+v, %v", idx.positions, err)
 	}
 }

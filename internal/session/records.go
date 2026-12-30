@@ -323,13 +323,8 @@ type RecordSource struct {
 }
 
 func OpenRecordSource(path string) (*RecordSource, error) {
-	f, err := OpenFileNoFollowRead(path)
+	f, info, err := openNoFollow(path, os.O_RDONLY, 0, "read")
 	if err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		f.Close()
 		return nil, err
 	}
 	return &RecordSource{File: f, before: info}, nil

@@ -134,7 +134,7 @@ func ingest(dir string, r io.Reader, prov Provenance, newOnly bool) ([]Finding, 
 		return nil, session.TimelineReadError(dir, err)
 	}
 	defer input.Close()
-	idx, err := indexTimeline(dir)
+	idx, err := indexTimeline(input)
 	if err != nil {
 		return nil, err
 	}

@@ -261,13 +261,13 @@ func SaveManifest(dir string, m Manifest) error {
 // verb ("read"/"write") is woven into the refusal messages so they name the
 // direction; OpenFileNoFollow keeps verb="write" verbatim so callers and tests
 // that assert "refusing to write ..." are undisturbed.
-func openNoFollow(path string, flag int, perm os.FileMode, verb string) (*os.File, int64, error) {
+func openNoFollow(path string, flag int, perm os.FileMode, verb string) (*os.File, os.FileInfo, error) {
 	f, err := os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, perm)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, 0, fmt.Errorf("refusing to %s %s: it is a symlink", verb, path)
+			return nil, nil, fmt.Errorf("refusing to %s %s: it is a symlink", verb, path)
 		}
-		return nil, 0, err
+		return nil, nil, err
 	}
 	// Stat the descriptor rather than the path, so the answer describes the file
 	// that was actually opened and cannot be swapped between the check and the
@@ -275,13 +275,13 @@ func openNoFollow(path string, flag int, perm os.FileMode, verb string) (*os.Fil
 	fi, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, 0, err
+		return nil, nil, err
 	}
 	if !fi.Mode().IsRegular() {
 		f.Close()
-		return nil, 0, fmt.Errorf("refusing to %s %s: it is not a regular file", verb, path)
+		return nil, nil, fmt.Errorf("refusing to %s %s: it is not a regular file", verb, path)
 	}
-	return f, max(0, fi.Size()), nil
+	return f, fi, nil
 }
 
 // OpenFileNoFollow opens path for writing under the shared openNoFollow guard,
@@ -308,7 +308,11 @@ func OpenFileNoFollowRead(path string) (*os.File, error) {
 // OpenFileNoFollowReadSize also returns the size checked on the open
 // descriptor. Keep a read limit for files that grow after this check.
 func OpenFileNoFollowReadSize(path string) (*os.File, int64, error) {
-	return openNoFollow(path, os.O_RDONLY, 0, "read")
+	f, info, err := openNoFollow(path, os.O_RDONLY, 0, "read")
+	if err != nil {
+		return nil, 0, err
+	}
+	return f, max(0, info.Size()), nil
 }
 
 // ErrFileTooLarge means ReadFileNoFollow refused a file over the given limit.
@@ -813,11 +817,11 @@ func ReadPlainJSONL[T any](path string) ([]T, error) {
 	return readJSONL[T](path, true, nil)
 }
 
-// ScanPlainJSONL decodes into the same row for each nonblank line. The
-// callback gets the one-based record number and must reset row for the
-// next decode. It may reuse storage, such as a cleared payload map.
-func ScanPlainJSONL[T any](path string, visit func(*T, int)) error {
-	_, err := readJSONL(path, true, func(row *T, n int, _, _ int64) { visit(row, n) })
+// ScanPlainJSONL reads an open source once, reusing a row for each nonblank
+// line. The callback gets the one-based record number and resets the row
+// for the next decode. The caller closes the source.
+func ScanPlainJSONL[T any](source *RecordSource, visit func(*T, int)) error {
+	_, err := decodeJSONL(source.File, source.before.Size(), true, func(row *T, n int, _, _ int64) { visit(row, n) })
 	return err
 }
 
@@ -860,13 +864,17 @@ func readJSONL[T any](path string, plain bool, visit func(*T, int, int64, int64)
 		return nil, err
 	}
 	defer f.Close()
+	return decodeJSONL(f, size, plain, visit)
+}
 
+func decodeJSONL[T any](f *os.File, size int64, plain bool, visit func(*T, int, int64, int64)) ([]T, error) {
+	path := f.Name()
 	var out []T
 	var dst *T
 	if visit != nil {
 		dst = new(T)
 	}
-	size = min(size, MaxJSONLBytes)
+	size = min(max(0, size), MaxJSONLBytes)
 	sc := newLineScanner(f, MaxJSONLLine, MaxJSONLBytes, int(min(size+1, 64<<10)))
 	var sampled int64
 	var input *bytes.Reader

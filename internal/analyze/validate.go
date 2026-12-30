@@ -41,7 +41,7 @@ type timelineIndex struct {
 // on ordinary text, so this changes nothing for a normal session and only closes
 // the shown-vs-validated gap on control-character-bearing (i.e. hostile or
 // hand-edited) transcripts.
-func indexTimeline(dir string) (timelineIndex, error) {
+func indexTimeline(input *session.RecordSource) (timelineIndex, error) {
 	idx := timelineIndex{
 		positions: entryPositions{},
 		uttText:   map[int]string{},
@@ -52,7 +52,7 @@ func indexTimeline(dir string) (timelineIndex, error) {
 	// and scalar bounds. Structural errors take precedence over duplicate
 	// IDs, as in LoadTimeline.
 	var idErr error
-	err := timeline.ScanEntries(dir, func(e timeline.Entry, n int) {
+	err := timeline.ScanSource(input, func(e timeline.Entry, n int) {
 		if idErr != nil {
 			return
 		}
