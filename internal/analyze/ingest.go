@@ -45,12 +45,12 @@ import (
 // must not be built over a file whose entry ids are ambiguous or whose src this
 // package cannot place.
 func LoadTimeline(dir string) ([]timeline.Entry, error) {
-	return LoadTimelineContext(context.Background(), dir)
+	return LoadTimelineContext(context.Background(), dir, nil)
 }
 
-// LoadTimelineContext lets a browser leave a session before the read completes.
-func LoadTimelineContext(ctx context.Context, dir string) ([]timeline.Entry, error) {
-	entries, err := timeline.ReadEntriesContext(ctx, filepath.Join(dir, session.TimelineFile))
+// LoadTimelineContext lets a browser cancel a read or keep only display fields.
+func LoadTimelineContext(ctx context.Context, dir string, filter timeline.PayloadFilter) ([]timeline.Entry, error) {
+	entries, err := timeline.ReadEntriesContext(ctx, filepath.Join(dir, session.TimelineFile), filter)
 	if err != nil {
 		return nil, session.TimelineReadError(dir, err)
 	}

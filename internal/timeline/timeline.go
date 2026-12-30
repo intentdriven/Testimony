@@ -312,11 +312,16 @@ func (e Entry) checkSource(ordinal int) error {
 // the entry it belongs to and widens analyze's accepted finding range to
 // match.
 func ReadEntries(path string) ([]Entry, error) {
-	return ReadEntriesContext(context.Background(), path)
+	return ReadEntriesContext(context.Background(), path, nil)
 }
 
-// ReadEntriesContext reads the same timeline with cancellation between rows.
-func ReadEntriesContext(ctx context.Context, path string) ([]Entry, error) {
+// PayloadFilter lets a reader discard large fields before retaining an
+// entry. It runs after time checks and cannot change the ID or source.
+type PayloadFilter func(src string, payload map[string]any) map[string]any
+
+// ReadEntriesContext checks cancellation between rows. A nil filter keeps
+// every field for callers that need the full evidence.
+func ReadEntriesContext(ctx context.Context, path string, filter PayloadFilter) ([]Entry, error) {
 	var timeErr error
 	out, err := session.MapPlainJSONLContext(ctx, path, func(raw *rawEntry, n int) Entry {
 		r := *raw
@@ -326,6 +331,9 @@ func ReadEntriesContext(ctx context.Context, path string) ([]Entry, error) {
 		}
 		if timeErr != nil {
 			return Entry{}
+		}
+		if filter != nil {
+			r.Payload = filter(r.Src, r.Payload)
 		}
 		return r.entry()
 	})

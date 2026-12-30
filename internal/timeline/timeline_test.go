@@ -846,3 +846,25 @@ func TestScanEntriesStopsBeforeNextReportRow(t *testing.T) {
 		t.Errorf("expected a canceled report after one row, got %d, %v", count, err)
 	}
 }
+
+func TestFilterPayloadBeforeNextEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), session.TimelineFile)
+	data := `{"t":1,"src":"speech","id":"utt-001","payload":{"words":[{"w":"Save","t":1}]}}` + "\ninvalid\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	rows, err := ReadEntriesContext(ctx, path, func(src string, payload map[string]any) map[string]any {
+		if src != "speech" || payload["words"] == nil {
+			t.Fatal("missing speech data")
+		}
+		calls++
+		cancel()
+		return nil
+	})
+	if calls != 1 || !errors.Is(err, context.Canceled) || rows != nil {
+		t.Errorf("expected the filter before the next row, got %d calls, %v, %v", calls, rows, err)
+	}
+}

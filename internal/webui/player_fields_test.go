@@ -38,3 +38,18 @@ func TestBrowserDeliversOnlyDisplayFields(t *testing.T) {
 		t.Fatal("opening a session modified saved evidence")
 	}
 }
+
+func TestPlayerChecksTimesBeforeDiscardingFields(t *testing.T) {
+	root := t.TempDir()
+	h := unlocked(t, webui.Options{Root: root}, host)
+	path := create(t, h, `{"app":"Settings"}`, map[string]string{"transcript": `{"t0":0}`})
+	file := filepath.Join(root, filepath.Base(path), session.TimelineFile)
+	// Events do not display a t1, but the reader still validates it.
+	const invalid = `{"t":1,"id":"ev-001","src":"event","payload":{"kind":"click","t1":1000000001}}`
+	if err := os.WriteFile(file, []byte(invalid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(h, "GET", path, ""); w.Code != 422 {
+		t.Errorf("invalid time in an unused field returned %d", w.Code)
+	}
+}

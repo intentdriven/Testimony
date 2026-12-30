@@ -51,7 +51,7 @@ func EmitRequestContext(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	entries, err := LoadTimelineContext(ctx, dir)
+	entries, err := LoadTimelineContext(ctx, dir, nil)
 	if err != nil {
 		return "", err
 	}

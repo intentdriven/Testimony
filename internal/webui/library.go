@@ -164,25 +164,25 @@ type findingState struct {
 
 // Leave word timings and custom metadata in the saved evidence. A window
 // always comes from the server's time bounds, never the supplied payload.
-func filterPlayerFields(e *timeline.Entry) {
-	if e.Payload == nil {
-		e.Payload = map[string]any{}
-		return
+func playerFields(src string, payload map[string]any) map[string]any {
+	if payload == nil {
+		return map[string]any{}
 	}
-	for key, value := range e.Payload {
+	for key, value := range payload {
 		switch value.(type) {
 		case string:
-			if key == "text" || (e.Src == "speech" && key == "speaker") ||
-				(e.Src == "event" && (key == "kind" || key == "route" || key == "selector" || key == "value")) {
+			if key == "text" || (src == "speech" && key == "speaker") ||
+				(src == "event" && (key == "kind" || key == "route" || key == "selector" || key == "value")) {
 				continue
 			}
 		case float64:
-			if e.Src == "speech" && key == "t1" {
+			if src == "speech" && key == "t1" {
 				continue
 			}
 		}
-		delete(e.Payload, key)
+		delete(payload, key)
 	}
+	return payload
 }
 
 func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m session.Manifest) {
@@ -205,7 +205,7 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 	data.Transcript = session.HasFile(dir, session.TranscriptFile)
 	data.Interactions = session.HasFile(dir, session.InteractionsFile)
 	hasSpeech := false
-	entries, err := analyze.LoadTimelineContext(r.Context(), dir)
+	entries, err := analyze.LoadTimelineContext(r.Context(), dir, playerFields)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -218,7 +218,6 @@ func (l *library) detail(w http.ResponseWriter, r *http.Request, dir string, m s
 			// Match the visible IDs and speech used to validate quotes.
 			e := &entries[i]
 			e.ID = session.SafeText(e.ID)
-			filterPlayerFields(e)
 			if e.Src == "speech" {
 				// Use the exact inclusive report bounds without duplicating
 				// event payloads for every overlapping utterance.
