@@ -1,5 +1,14 @@
 {
   "highlight": "Private usability testing",
+  "color": "#2445df",
+  "background": [
+    "#86f2f3",
+    "#ffcd8c",
+    "#0849ef",
+    "#3f68fc",
+    "#a892f7",
+    "#e86a99"
+  ],
   "footer": [
     {
       "label": "Tutorials",
@@ -12,6 +21,26 @@
     {
       "label": "Privacy",
       "file": "docs/explanation/privacy.md"
+    }
+  ],
+  "alternatives": [
+    {
+      "name": "OpenReplay",
+      "link": "https://openreplay.com",
+      "why": "Replays real visits to your website, with clicks and errors, from a server you run. One folder of its code has a separate licence.",
+      "github": "openreplay/openreplay"
+    },
+    {
+      "name": "QualCoder",
+      "link": "https://qualcoder.org/",
+      "why": "Sorts transcripts, images, audio and video by theme. It suits studies across many interviews that you have already recorded.",
+      "github": "ccbogel/QualCoder"
+    },
+    {
+      "name": "noScribe",
+      "link": "https://noscribe.de",
+      "why": "Turns recorded interviews into text on your own computer, in about 60 languages, and tells up to eight speakers apart.",
+      "github": "kaixxx/noScribe"
     }
   ]
 }
