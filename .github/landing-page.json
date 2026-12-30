@@ -1,0 +1,27 @@
+{
+  "highlight": "Private usability testing",
+  "footer": [
+    {
+      "label": "Tutorials",
+      "file": "docs/tutorials"
+    },
+    {
+      "label": "Guides",
+      "file": "docs/how-to"
+    },
+    {
+      "label": "Privacy",
+      "file": "docs/explanation/privacy.md"
+    }
+  ],
+  "downloads": {
+    "Mac": {
+      "Apple silicon": "testimony_{version}_darwin_arm64.tar.gz",
+      "Intel": "testimony_{version}_darwin_amd64.tar.gz"
+    },
+    "Linux": {
+      "x86-64": "testimony_{version}_linux_amd64.tar.gz",
+      "ARM64": "testimony_{version}_linux_arm64.tar.gz"
+    }
+  }
+}
