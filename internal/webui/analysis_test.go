@@ -143,3 +143,23 @@ func TestFindingsRefuseAConcurrentMerge(t *testing.T) {
 		t.Fatalf("stale upload returned %d, saved=%t", w.Code, session.HasFile(dir, session.FindingsFile))
 	}
 }
+
+func TestBusyFindingsUpload(t *testing.T) {
+	root := t.TempDir()
+	h := unlocked(t, webui.Options{Root: root}, host)
+	path := create(t, h, `{"app":"Settings"}`, map[string]string{"transcript": `{"id":"utt-001","t0":1,"t1":2,"text":"Save."}`})
+	dir := filepath.Join(root, filepath.Base(path))
+	lock, err := session.LockPipeline(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const answer = `[{"id":"F-001","t":1,"type":"bug","severity":2,"quote":"Save.","evidence":["utt-001"]}]`
+	w := request(h, "POST", path+"/findings", answer)
+	lock.Close()
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "busy") || session.HasFile(dir, session.FindingsFile) {
+		t.Fatalf("busy findings upload returned %d", w.Code)
+	}
+	if got := request(h, "POST", path+"/findings", answer).Code; got != http.StatusOK {
+		t.Fatalf("same answer after unlock returned %d", got)
+	}
+}
