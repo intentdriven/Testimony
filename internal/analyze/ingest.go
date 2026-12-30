@@ -44,31 +44,21 @@ import (
 // must not be built over a file whose entry ids are ambiguous or whose src this
 // package cannot place.
 func LoadTimeline(dir string) ([]timeline.Entry, error) {
-	entries, _, err := readTimeline(dir)
-	if err != nil {
-		return nil, err
-	}
-	timeline.SortByTime(entries)
-	return entries, nil
-}
-
-// readTimeline keeps file order and the one-based positions used for duplicate
-// detection. Ingest needs this lookup but has no use for a chronological sort.
-func readTimeline(dir string) ([]timeline.Entry, map[string]int, error) {
 	entries, err := timeline.ReadEntries(filepath.Join(dir, session.TimelineFile))
 	if err != nil {
-		return nil, nil, session.TimelineReadError(dir, err)
+		return nil, session.TimelineReadError(dir, err)
 	}
 	if err := timeline.CheckSrc(entries); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	seen := make(entryPositions, len(entries))
 	for i, e := range entries {
 		if err := seen.add(e.ID, i+1); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return entries, seen, nil
+	timeline.SortByTime(entries)
+	return entries, nil
 }
 
 type entryPositions map[string]int
@@ -139,11 +129,10 @@ func ingest(dir string, r io.Reader, prov Provenance, newOnly bool) ([]Finding, 
 	if err := prov.Valid(); err != nil {
 		return nil, err
 	}
-	entries, positions, err := readTimeline(dir)
+	idx, err := indexTimeline(dir)
 	if err != nil {
 		return nil, err
 	}
-	idx := indexTimeline(entries, positions)
 
 	raws, rubric, err := session.ReadAnswer(r, "findings", "findings")
 	if err != nil {

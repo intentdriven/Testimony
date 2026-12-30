@@ -10,20 +10,17 @@ import (
 	"testing"
 
 	"github.com/intentdriven/Testimony/internal/session"
-	"github.com/intentdriven/Testimony/internal/timeline"
 )
 
 func BenchmarkValidateCitedQuote(b *testing.B) {
-	entries := make([]timeline.Entry, maxEvidence)
-	positions := make(map[string]int, len(entries))
+	idx := timelineIndex{positions: entryPositions{}, uttText: map[int]string{}}
 	f := Finding{ID: "F-001", Type: "bug", Severity: 3, Quote: "Save did nothing"}
-	for i := range entries {
+	for i := range maxEvidence {
 		id := fmt.Sprintf("utt-%03d", i+1)
-		positions[id] = i + 1
-		entries[i] = timeline.Entry{ID: id, Src: "speech", Payload: map[string]any{"text": f.Quote}}
+		idx.positions[id] = i + 1
+		idx.uttText[i+1] = f.Quote
 		f.Evidence = append(f.Evidence, id)
 	}
-	idx := indexTimeline(entries, positions)
 	findings := []positioned{{finding: f, at: 1}}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -31,6 +28,32 @@ func BenchmarkValidateCitedQuote(b *testing.B) {
 		if errs := validate(findings, idx); len(errs) != 0 {
 			b.Fatal(errs)
 		}
+	}
+}
+
+func TestIngestIndexesWithoutKeepingTimelineRows(t *testing.T) {
+	dir := t.TempDir()
+	var input strings.Builder
+	for i := 0; i < 1024; i++ {
+		fmt.Fprintf(&input, `{"t":%d,"src":"event","id":"ev-%d","payload":{"kind":"click","text":"Save"}}`+"\n", i, i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte(input.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Both readers check all timeline IDs. Ingest needs only the index
+	// and can reuse the payload map even on a rejected answer.
+	full := testing.AllocsPerRun(3, func() {
+		if _, err := LoadTimeline(dir); err != nil {
+			t.Fatal(err)
+		}
+	})
+	index := testing.AllocsPerRun(3, func() {
+		if _, err := Ingest(dir, strings.NewReader("[]"), testProv); err == nil || !strings.Contains(err.Error(), "no findings") {
+			t.Fatalf("unexpected answer result: %v", err)
+		}
+	})
+	if index >= full {
+		t.Fatalf("timeline check retained as much as a full read: %.0f vs %.0f allocations", index, full)
 	}
 }
 
@@ -46,11 +69,10 @@ func BenchmarkTimelineForIngest(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		entries, positions, err := readTimeline(dir)
+		idx, err := indexTimeline(dir)
 		if err != nil {
 			b.Fatal(err)
 		}
-		idx := indexTimeline(entries, positions)
 		if idx.start != 0 || idx.end != 4095 {
 			b.Fatal("incorrect time span")
 		}
@@ -111,6 +133,9 @@ func TestTimelineStatusMatchesFullReader(t *testing.T) {
 				t.Fatal(err)
 			}
 			want, wantErr := LoadTimeline(dir)
+			if _, indexErr := indexTimeline(dir); fmt.Sprint(indexErr) != fmt.Sprint(wantErr) {
+				t.Fatalf("index error %v vs %v", indexErr, wantErr)
+			}
 			ready, _, err := TimelineStatus(dir, session.Manifest{})
 			if ready != tc.ready || ready != (len(want) > 0) || fmt.Sprint(err) != fmt.Sprint(wantErr) {
 				t.Fatalf("status %v, %v vs %d entries, %v", ready, err, len(want), wantErr)

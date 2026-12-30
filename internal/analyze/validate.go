@@ -20,7 +20,7 @@ const maxEvidence = 64
 // set, the text of each spoken utterance (for verbatim quote matching), the
 // event selector/route sets, and the session's end time.
 type timelineIndex struct {
-	positions map[string]int
+	positions entryPositions
 	uttText   map[int]string
 	selectors map[string]bool
 	routes    map[string]bool
@@ -41,20 +41,30 @@ type timelineIndex struct {
 // on ordinary text, so this changes nothing for a normal session and only closes
 // the shown-vs-validated gap on control-character-bearing (i.e. hostile or
 // hand-edited) transcripts.
-func indexTimeline(entries []timeline.Entry, positions map[string]int) timelineIndex {
+func indexTimeline(dir string) (timelineIndex, error) {
 	idx := timelineIndex{
-		positions: positions,
+		positions: entryPositions{},
 		uttText:   map[int]string{},
 		selectors: map[string]bool{},
 		routes:    map[string]bool{},
 	}
-	for i, e := range entries {
+	// The scanner owns the payload maps. Keep only immutable strings
+	// and scalar bounds. Structural errors take precedence over duplicate
+	// IDs, as in LoadTimeline.
+	var idErr error
+	err := timeline.ScanEntries(dir, func(e timeline.Entry, n int) {
+		if idErr != nil {
+			return
+		}
+		if idErr = idx.positions.add(e.ID, n); idErr != nil {
+			return
+		}
 		end := e.T
 		switch e.Src {
 		case "speech":
 			end = timeline.SpeechEnd(e)
 			if s, ok := e.Payload["text"].(string); ok {
-				idx.uttText[i+1] = session.SafeText(s)
+				idx.uttText[n] = session.SafeText(s)
 			}
 		case "event":
 			// As with ids above: gate on the SafeText form, not the raw one. An
@@ -78,7 +88,7 @@ func indexTimeline(entries []timeline.Entry, positions map[string]int) timelineI
 		// at negative session-relative time (a recording predating t0, audio-only).
 		// Growing from the zero value 0 would floor the end at 0 and admit a finding
 		// anchored after the real (negative) session end.
-		if i == 0 || end > idx.end {
+		if n == 1 || end > idx.end {
 			idx.end = end
 		}
 		// Track the earliest entry start so the finding-time lower bound matches
@@ -87,11 +97,17 @@ func indexTimeline(entries []timeline.Entry, positions map[string]int) timelineI
 		// (deriveOffset), so transcript.jsonl and the merged timeline legitimately
 		// carry negative session-relative times. Hard-coding 0 as the floor would
 		// reject a faithful finding anchored to such an utterance.
-		if i == 0 || e.T < idx.start {
+		if n == 1 || e.T < idx.start {
 			idx.start = e.T
 		}
+	})
+	if err != nil {
+		return timelineIndex{}, err
 	}
-	return idx
+	if idErr != nil {
+		return timelineIndex{}, idErr
+	}
+	return idx, nil
 }
 
 // positioned pairs a decoded finding with at: its 1-based position in the
