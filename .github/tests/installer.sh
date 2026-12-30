@@ -5,7 +5,9 @@ set -eu
 installer="$PWD/install.sh"
 version=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$installer")
 test -n "$version"
-work=$(mktemp -d "${TMPDIR:-/tmp}/testimony-installer-test.XXXXXX")
+# macOS ends TMPDIR with a slash.
+tmp=${TMPDIR:-/tmp}
+work=$(mktemp -d "${tmp%/}/testimony-installer-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 export PATH="$work/bin:$PATH" HOME="$work" TMPDIR="$work"
 mkdir "$work/bin" "$work/assets"
