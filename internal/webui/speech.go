@@ -16,6 +16,7 @@ type speechState struct {
 	EngineReady bool   `json:"engineReady"`
 	ModelReady  bool   `json:"modelReady"`
 	TinyReady   bool   `json:"tinyReady"`
+	EnglishOnly bool   `json:"englishOnly"` // the model cannot recognize Language
 	Model       string `json:"model"`
 	Language    string `json:"language"`
 	Reason      string `json:"reason,omitempty"`
@@ -42,9 +43,10 @@ func (l *library) speechState() speechState {
 	state := speechState{Model: filepath.Base(l.opts.Model), Language: l.opts.Language}
 	state.TinyReady = state.Language == "en" && tinyEnglish() != ""
 	var err error
-	state.EngineReady, state.ModelReady, err = transcribe.CheckWhisperCpp(l.opts.Model)
+	state.EngineReady, state.ModelReady, err = transcribe.CheckWhisperCpp(l.opts.Model, l.opts.Language)
 	if err != nil {
 		state.Reason = err.Error()
+		state.EnglishOnly = errors.Is(err, transcribe.ErrEnglishOnly)
 	} else {
 		state.Ready = true
 	}
@@ -64,7 +66,7 @@ func (l *library) transcribe(w http.ResponseWriter, r *http.Request, dir string,
 			return
 		}
 	}
-	if _, _, err := transcribe.CheckWhisperCpp(model); err != nil {
+	if _, _, err := transcribe.CheckWhisperCpp(model, l.opts.Language); err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}

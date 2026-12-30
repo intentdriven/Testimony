@@ -197,6 +197,37 @@ func TestSpeechGuideSelectsOnlyTheLocalStarter(t *testing.T) {
 	}
 }
 
+func TestEnglishOnlyModelIsNotReadyForAnotherLanguage(t *testing.T) {
+	tools := t.TempDir()
+	t.Setenv("PATH", tools)
+	model := filepath.Join(tools, "local.bin")
+	// The magic number and vocabulary size of an English-only ggml model.
+	if err := os.WriteFile(model, []byte("lmgg\x98\xca\x00\x00"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tools, "whisper-cli"), []byte("#!/bin/sh\n"+speechFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for language, ready := range map[string]bool{"fr": false, "en": true} {
+		h := unlocked(t, webui.Options{Root: t.TempDir(), Model: model, Language: language}, host)
+		state := fetch[struct {
+			EngineReady, ModelReady, Ready, EnglishOnly bool
+			Reason                                      string
+		}](t, h, "GET", "/api/speech", "")
+		if !state.EngineReady || state.Ready != ready || state.ModelReady != ready || state.EnglishOnly == ready || strings.Contains(state.Reason, tools) {
+			t.Errorf("%s: %+v", language, state)
+		}
+		path := create(t, h, "{}", map[string]string{"audio": "00"})
+		code := http.StatusServiceUnavailable
+		if ready {
+			code = http.StatusOK
+		}
+		if r := request(h, "POST", path+"/transcribe", ""); r.Code != code || !ready && !strings.Contains(r.Body.String(), "English only") {
+			t.Errorf("transcribe %s: %d %s", language, r.Code, r.Body.String())
+		}
+	}
+}
+
 func TestTranscribeAndMerge(t *testing.T) {
 	h := speechLibrary(t, `test -s "$2" && test -s "$4" && test "$9" = en || exit 7
 printf '%s' '{"transcription":[{"offsets":{"from":100,"to":560},"text":" Testing one."}]}' > "$7.json"`)

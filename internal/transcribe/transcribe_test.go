@@ -1,6 +1,7 @@
 package transcribe
 
 import (
+	"encoding/binary"
 	"errors"
 	"io"
 	"math"
@@ -1872,6 +1873,78 @@ func TestResolveModelAcceptsRegularFile(t *testing.T) {
 	}
 	if got != model {
 		t.Fatalf("want %q, got %q", model, got)
+	}
+}
+
+// writeModelHeader writes the start of a ggml file: the magic number, then the
+// vocabulary size that tells English-only and multilingual models apart.
+func writeModelHeader(t *testing.T, path string, vocab uint32) {
+	t.Helper()
+	data := binary.LittleEndian.AppendUint32(nil, 0x67676d6c)
+	data = binary.LittleEndian.AppendUint32(data, vocab)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// whisper-cli switches an English-only model to English with a warning and
+// exit 0, so an unchecked request for French saves an English transcript.
+func TestEnglishOnlyModelRefusesAnotherLanguage(t *testing.T) {
+	dir := t.TempDir()
+	// The names mislead on purpose. The file itself has to decide.
+	english, multilingual := filepath.Join(dir, "renamed.bin"), filepath.Join(dir, "voice.en.bin")
+	writeModelHeader(t, english, 51864)
+	writeModelHeader(t, multilingual, 51865)
+	other := filepath.Join(dir, "other.bin")
+	if err := os.WriteFile(other, []byte("ggml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		engine, model, language string
+		refused                 bool
+	}{
+		{EngineWhisperCpp, english, "fr", true},
+		{EngineWhisperCpp, english, "auto", true},
+		{EngineWhisperCpp, english, "en", false},
+		{EngineWhisperCpp, english, "English", false},
+		{EngineWhisperCpp, multilingual, "fr", false},
+		{EngineWhisperCpp, other, "fr", false},
+		{EngineWhisperX, "tiny.en", "fr", true},
+		{EngineWhisperX, "tiny.en", "en", false},
+		{EngineWhisperX, "large-v3-turbo", "fr", false},
+	} {
+		err := checkLanguage(tc.engine, tc.model, tc.language)
+		if errors.Is(err, ErrEnglishOnly) != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%s %s %s: %v", tc.engine, filepath.Base(tc.model), tc.language, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "-language en")) {
+			t.Errorf("the message should offer a way on without a local path: %v", err)
+		}
+	}
+}
+
+func TestLanguageMismatchStopsBeforeConversion(t *testing.T) {
+	for _, engine := range []string{EngineWhisperCpp, EngineWhisperX} {
+		t.Run(engine, func(t *testing.T) {
+			fakeTools(t)
+			converted := stubConvert(t)
+			dir, _ := seedSession(t, session.Manifest{Session: "s"})
+			model := "tiny.en"
+			if engine == EngineWhisperCpp {
+				model = filepath.Join(t.TempDir(), "ggml-tiny.en.bin")
+				writeModelHeader(t, model, 51864)
+			}
+			_, err := Run(Options{SessionDir: dir, Audio: externalRecording(t), Engine: engine, Model: model, Language: "fr", Log: io.Discard})
+			if !errors.Is(err, ErrEnglishOnly) {
+				t.Fatalf("want a language refusal, got %v", err)
+			}
+			if *converted {
+				t.Error("converted the recording before refusing")
+			}
+			if _, err := os.Lstat(filepath.Join(dir, session.TranscriptFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("wrote a transcript: %v", err)
+			}
+		})
 	}
 }
 

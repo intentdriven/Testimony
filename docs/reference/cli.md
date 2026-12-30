@@ -212,7 +212,7 @@ Redirected output contains the full private link on the first line.
 | `-out DIR` | Library root. Each visible, direct subdirectory with a readable session manifest is a separate session. Directory symlinks are excluded. |
 | `-no-open` | Prints the URL without starting a browser. |
 | `-model NAME` | Installed whisper.cpp model name or path to a ggml file. The default is `large-v3-turbo`. |
-| `-language CODE` | Spoken language for local recognition. The default is `en`. |
+| `-language CODE` | Spoken language for local recognition. The default is `en`. An English-only model is not ready for any other value. |
 
 The browser records up to two hours of audio or imports a compatible file
 of up to 256 MiB and two hours. It converts audio to 16 kHz mono PCM.
@@ -296,7 +296,7 @@ testimony transcribe [-session DIR] [-audio FILE]
 | `-audio` | *(optional)* | voice recording (`.m4a`, `.mov`, or `.wav`) to convert into the session's `audio.wav`. Omit to reuse an `audio.wav` already in the session (as a `testimony record` session has); required only when the session has none |
 | `-engine` | `auto` | ASR engine: `auto`, `whisperx`, or `whispercpp`. `auto` prefers `whisperx` on PATH, then `whisper-cli` |
 | `-model` | `large-v3-turbo` | Whisper model name, or (whispercpp) a ggml model file path. A whispercpp model name resolves to `ggml-<name>.bin` searched in `~/.cache/whisper.cpp`, `~/.cache/whisper`, `~/.local/share/whisper.cpp`, and `~/models` |
-| `-language` | `en` | spoken language code |
+| `-language` | `en` | spoken language code. An English-only model is refused for any value other than English, `auto` included |
 | `-device` | `auto` | WhisperX inference device. Choose `auto`, `cpu`, or `cuda`. On macOS, `auto` selects `cpu`. Elsewhere it selects `cuda` when `nvidia-smi` is on `PATH`, unless `CUDA_VISIBLE_DEVICES` is set to an empty string or `-1`. Otherwise it selects `cpu` |
 | `-compute_type` | `auto` | (whisperx) compute type: `auto`, `int8`, `float16`, … . `auto` follows the device: `float16` on CUDA, `int8` on CPU |
 | `-vad` | `auto` | (whisperx) VAD method: `auto`, `silero`, or `pyannote`. `auto` picks `silero`; `pyannote` fails under newer torch versions |

@@ -2,9 +2,11 @@ package transcribe
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,16 +42,43 @@ type whispercppOutput struct {
 
 // CheckWhisperCpp checks the engine and model independently without starting
 // a process or triggering a download. Keep local paths out of browser errors.
-func CheckWhisperCpp(model string) (engineReady, modelReady bool, err error) {
+// A model that cannot recognize the language is not ready, and the error is
+// ErrEnglishOnly.
+func CheckWhisperCpp(model, language string) (engineReady, modelReady bool, err error) {
 	_, _, engineErr := detectEngine(EngineWhisperCpp)
-	_, modelErr := resolveModel(model)
+	path, modelErr := resolveModel(model)
+	if modelErr == nil {
+		modelErr = checkLanguage(EngineWhisperCpp, path, language)
+	}
 	if engineErr != nil {
 		return false, modelErr == nil, engineErr
+	}
+	if errors.Is(modelErr, ErrEnglishOnly) {
+		return true, false, modelErr
 	}
 	if modelErr != nil {
 		return true, false, errors.New("No local model found. Start testimony open with -model and the path to a downloaded ggml model file.")
 	}
 	return true, true, nil
+}
+
+// englishOnlyFile reports whether a ggml model recognizes English alone. The
+// file opens with a magic number and the vocabulary size, and whisper.cpp
+// treats 51865 or more entries as multilingual. A file name can be changed,
+// so it decides nothing. An unreadable or unknown file is left for
+// whisper-cli to report.
+func englishOnlyFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var header [8]byte
+	if _, err := io.ReadFull(f, header[:]); err != nil {
+		return false
+	}
+	return binary.LittleEndian.Uint32(header[:4]) == 0x67676d6c &&
+		binary.LittleEndian.Uint32(header[4:]) < 51865
 }
 
 // runWhisperCpp transcribes wav with whisper-cli, asking it to write its

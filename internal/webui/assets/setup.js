@@ -165,7 +165,9 @@ export function guide(initial, recording, update) {
       if (checked) body.append(el('p', 'small warn', 'No complete model found. Wait for the download to finish. Move any incomplete ggml-tiny.en.bin aside before downloading again.'));
     } else {
       body.append(el('h3', '', 'Choose a multilingual model'),
-        el('p', 'small', 'Place the selected model file on this computer, then choose Check setup.'),
+        el('p', 'small', state.englishOnly ?
+          'This model recognizes English only. Stop the server with Ctrl+C, then start it with a multilingual model, or with -language en for English speech.' :
+          'Place the selected model file on this computer, then choose Check setup.'),
         el('p', 'small', 'Model · ' + state.model + '   /   Language · ' + state.language));
     }
     body.append(alternatives(english));

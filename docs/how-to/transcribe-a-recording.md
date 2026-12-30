@@ -112,9 +112,9 @@ timeline size check fails, the existing files stay in place.
 
 ## Transcribe a language other than English
 
-English (`en`) is the default. Tiny English can ignore `-language` and
-produce an English transcript. Choose a multilingual model and supply
-the spoken language code. For German speech with the default model, run
+English (`en`) is the default. Choose a multilingual model and supply
+the spoken language code. An English-only model such as Tiny English is
+refused for any other language, before any audio is processed. For German speech with the default model, run
 
 ```sh
 testimony transcribe -session "$session" -language de

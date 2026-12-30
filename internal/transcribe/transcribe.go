@@ -85,6 +85,28 @@ var ErrExistingEvidence = errors.New("this session already contains evidence tha
 // ErrTranscriptOutput identifies a blocked transcript destination before recognition.
 var ErrTranscriptOutput = errors.New("write transcript")
 
+// ErrEnglishOnly means the chosen model cannot recognize the chosen language.
+var ErrEnglishOnly = errors.New("English only")
+
+// checkLanguage refuses an English-only model for any other language. Both
+// engines switch such a run to English and exit 0, which would put words the
+// participant never said into the evidence. Automatic detection is refused
+// too, because these models cannot detect a language.
+func checkLanguage(engine, model, language string) error {
+	if l := strings.TrimSpace(language); strings.EqualFold(l, "en") || strings.EqualFold(l, "english") {
+		return nil
+	}
+	english := strings.HasSuffix(model, ".en")
+	if engine == EngineWhisperCpp {
+		english = englishOnlyFile(model)
+	}
+	if !english {
+		return nil
+	}
+	return fmt.Errorf("the speech model %q recognizes %w, and the chosen language is %q. Use a multilingual model such as -model large-v3-turbo, or pass -language en for English speech",
+		filepath.Base(model), ErrEnglishOnly, language)
+}
+
 func run(ctx context.Context, opts Options, newOnly bool) (int, error) {
 	// Default the log sink as record.Run does, so a caller that leaves Log nil
 	// gets progress on stderr instead of a panic at the first status line.
@@ -178,6 +200,9 @@ func run(ctx context.Context, opts Options, newOnly bool) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+	}
+	if err := checkLanguage(engine, opts.Model, opts.Language); err != nil {
+		return 0, err
 	}
 	// Offset derivation depends only on the manifest and original recording.
 	// A failed derivation can therefore stop before conversion starts.

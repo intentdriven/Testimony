@@ -163,8 +163,8 @@ To use Tiny English at launch, expand **Start with a model from the
 terminal** in the setup window and copy the command for your installation.
 For speech in another language, use a
 [multilingual model](transcribe-a-recording.md#whispercpp-segment-level-timestamps).
-Tiny English can produce an English transcript even when **Speech setup**
-shows your chosen language and says **Ready to transcribe**.
+If the model recognises English only, **Speech setup** says so and
+transcription stays off until you change the model or the language.
 
 Stop the server with Ctrl+C and start it again with the model and language
 code. For French, use `testimony open -model large-v3-turbo -language fr`.
