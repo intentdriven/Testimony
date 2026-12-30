@@ -78,3 +78,29 @@ func TestExportInventoryChangesDuringPreparation(t *testing.T) {
 		})
 	}
 }
+
+func TestArchivePreflightChecksInputsWithoutBuildingReport(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, session.ManifestFile), []byte(`{"session":"study"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, session.TimelineFile), []byte(`{"src":"speech","id":"utt-001","t":1,"payload":{"text":"Ready."}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var preview sessionArchive
+	defer preview.close()
+	ctx := context.Background()
+	if status := preview.prepare(ctx, dir, "", false); status != http.StatusOK {
+		t.Fatalf("preview status %d", status)
+	}
+	for _, stream := range []bool{false, true} {
+		var a sessionArchive
+		defer a.close()
+		if status := a.prepare(ctx, dir, preview.revision, stream); status != http.StatusOK {
+			t.Fatalf("stream=%v: got status %d", stream, status)
+		}
+		if (a.report != "") != stream {
+			t.Errorf("stream=%v: prepared %d bytes of Markdown", stream, len(a.report))
+		}
+	}
+}

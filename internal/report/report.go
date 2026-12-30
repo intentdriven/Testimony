@@ -67,7 +67,7 @@ func Save(dir string, window float64) (string, error) {
 // Render reads manifest + timeline from dir and returns the Markdown report.
 // window is the utterance↔event join window in seconds.
 func Render(dir string, window float64) (string, error) {
-	md, _, err := render(context.Background(), dir, window, false)
+	md, _, err := render(context.Background(), dir, window, mergedReport)
 	return md, err
 }
 
@@ -75,10 +75,25 @@ func Render(dir string, window float64) (string, error) {
 // damaged timeline is still an error, never a reason to omit evidence.
 // The recordingOnly result describes the exact document that was rendered.
 func RenderExport(ctx context.Context, dir string) (md string, recordingOnly bool, err error) {
-	return render(ctx, dir, DefaultWindow, true)
+	return render(ctx, dir, DefaultWindow, exportReport)
 }
 
-func render(ctx context.Context, dir string, window float64, allowRecording bool) (string, bool, error) {
+// CheckExport validates the same required inputs as RenderExport without
+// retaining rows or formatting Markdown. A ZIP preflight needs no body length.
+func CheckExport(ctx context.Context, dir string) error {
+	_, _, err := render(ctx, dir, DefaultWindow, checkExport)
+	return err
+}
+
+type renderMode uint8
+
+const (
+	mergedReport renderMode = iota
+	exportReport
+	checkExport
+)
+
+func render(ctx context.Context, dir string, window float64, mode renderMode) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -86,10 +101,18 @@ func render(ctx context.Context, dir string, window float64, allowRecording bool
 	if err != nil {
 		return "", false, err
 	}
-	rows, err := readTimeline(ctx, dir)
-	recordingOnly := allowRecording && errors.Is(err, fs.ErrNotExist) && session.HasRecording(dir)
+	var rows reportTimeline
+	if mode == checkExport {
+		err = timeline.ScanEntriesContext(ctx, dir, func(timeline.Entry, int) {})
+	} else {
+		rows, err = readTimeline(ctx, dir)
+	}
+	recordingOnly := mode != mergedReport && errors.Is(err, fs.ErrNotExist) && session.HasRecording(dir)
 	if err != nil && !recordingOnly {
 		return "", false, err
+	}
+	if mode == checkExport {
+		return "", recordingOnly, ctx.Err()
 	}
 	events := rows.events
 	var b strings.Builder

@@ -161,11 +161,13 @@ func (a *sessionArchive) prepare(ctx context.Context, dir, revision string, stre
 
 // The caller keeps the pipeline and review locks until the report is ready.
 func (a *sessionArchive) prepareDownload(ctx context.Context, dir string, stream bool) int {
-	md, _, err := report.RenderExport(ctx, dir)
-	if err != nil {
-		return http.StatusUnprocessableEntity
-	}
+	var md string
 	if stream {
+		var err error
+		md, _, err = report.RenderExport(ctx, dir)
+		if err != nil {
+			return http.StatusUnprocessableEntity
+		}
 		// Only a GET needs to pin appendable prefixes. Oversized logs
 		// cannot be reviewed and follow the ordinary no-growth rule.
 		for i := range a.files {
@@ -180,6 +182,8 @@ func (a *sessionArchive) prepareDownload(ctx context.Context, dir string, stream
 				return http.StatusConflict
 			}
 		}
+	} else if report.CheckExport(ctx, dir) != nil {
+		return http.StatusUnprocessableEntity
 	}
 	if !a.matchesInventory(dir) {
 		return http.StatusConflict
