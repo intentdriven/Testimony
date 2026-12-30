@@ -128,6 +128,18 @@ type ignoredMetadata struct{}
 
 func (*ignoredMetadata) UnmarshalJSON([]byte) error { return nil }
 
+// A zero-size element keeps counting independent of list length. Reject
+// containers here, before the subsequent duplicate-key pass. Null, like
+// an empty string, is rejected by the field's semantic validation.
+type countedString struct{}
+
+func (*countedString) UnmarshalJSON(data []byte) error {
+	if data[0] != '"' && data[0] != 'n' {
+		return fmt.Errorf("expected a string in the list")
+	}
+	return nil
+}
+
 // AnswerStrings limits a list inside a model answer. A rejected list
 // retains its count so other fields in the same record can still be checked.
 type AnswerStrings struct {
@@ -141,7 +153,7 @@ func (s *AnswerStrings) UnmarshalJSON(data []byte) error {
 	// Commas inside strings can only overestimate the count. For a
 	// potentially large list, count actual elements using a zero-size type.
 	if bytes.Count(data, []byte(",")) >= s.Limit {
-		var items []ignoredMetadata
+		var items []countedString
 		if err := json.Unmarshal(data, &items); err != nil {
 			return err
 		}

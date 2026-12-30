@@ -110,8 +110,10 @@ func TestAnswerStringsCountBeforeMaterializing(t *testing.T) {
 		!reflect.DeepEqual(list.Values, []string{"one, two, three", "four"}) {
 		t.Fatalf("commas in a valid list: %v, %+v", err, list)
 	}
-	if err := json.Unmarshal([]byte(`["x",3]`), &list); err == nil {
-		t.Error("accepted a non-string item")
+	for _, raw := range []string{`["x",3]`, `["x","y",{"step":1}]`, `[["x"],"y","z"]`} {
+		if err := json.Unmarshal([]byte(raw), &list); err == nil {
+			t.Errorf("accepted a non-string item in %s", raw)
+		}
 	}
 }
 
