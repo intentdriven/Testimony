@@ -411,6 +411,7 @@ func refLabel(r Ref, at int) string {
 func validate(refs []positioned, sources map[string]analyze.Finding, wantSession string, root repoRoot) []error {
 	var errs []error
 	seen := map[string]int{}
+	expectedSession := session.SafeText(wantSession)
 	lines := lineCounter{}
 
 	for i := range refs {
@@ -434,8 +435,8 @@ func validate(refs []positioned, sources map[string]analyze.Finding, wantSession
 			errs = append(errs, fmt.Errorf("%s: finding %q is not a confirmed finding with a selector or route in %s", label, r.Finding, session.FindingsFile))
 		}
 
-		if session.SafeText(r.Session) != session.SafeText(wantSession) {
-			errs = append(errs, fmt.Errorf("%s: session %q is not this session (%q in %s)", label, r.Session, wantSession, session.ManifestFile))
+		if session.SafeText(r.Session) != expectedSession {
+			errs = append(errs, fmt.Errorf("%s: session %.120q is not this session (%.120q in %s)", label, r.Session, wantSession, session.ManifestFile))
 		}
 
 		if !roleSet[r.Role] {

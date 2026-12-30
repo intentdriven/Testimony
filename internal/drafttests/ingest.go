@@ -252,6 +252,7 @@ func draftLabel(d Draft, at int) string {
 func validate(drafts []positioned, sources map[string]source, wantSession string) []error {
 	var errs []error
 	seen := map[string]int{}
+	expectedSession := session.SafeText(wantSession)
 
 	for _, p := range drafts {
 		d := p.draft
@@ -273,8 +274,8 @@ func validate(drafts []positioned, sources map[string]source, wantSession string
 			errs = append(errs, fmt.Errorf("%s: finding %q is not a confirmed finding in %s", label, d.Finding, session.FindingsFile))
 		}
 
-		if session.SafeText(d.Session) != session.SafeText(wantSession) {
-			errs = append(errs, fmt.Errorf("%s: session %q is not this session (%q in %s)", label, d.Session, wantSession, session.ManifestFile))
+		if session.SafeText(d.Session) != expectedSession {
+			errs = append(errs, fmt.Errorf("%s: session %.120q is not this session (%.120q in %s)", label, d.Session, wantSession, session.ManifestFile))
 		}
 
 		title := strings.TrimSpace(session.SafeText(d.Title))

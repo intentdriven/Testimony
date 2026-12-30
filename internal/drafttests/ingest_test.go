@@ -479,3 +479,19 @@ func TestSampleTestsJSONLPassesIngest(t *testing.T) {
 		t.Fatalf("re-ingesting the sample's drafts does not reproduce them byte for byte:\n got %q\nwant %q", written, wantPrefix)
 	}
 }
+
+func TestSessionMismatchLimitsRepeatedManifestText(t *testing.T) {
+	dir := writeSession(t)
+	m, err := session.LoadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Session = strings.Repeat("x", 65536)
+	if err := session.SaveManifest(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Ingest(dir, strings.NewReader(answer(goodDraft)))
+	if err == nil || !strings.Contains(err.Error(), "is not this session") || len(err.Error()) > 512 {
+		t.Fatal("a mismatch should identify the wrong session without repeating the entire manifest value")
+	}
+}
