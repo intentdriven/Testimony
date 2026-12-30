@@ -112,7 +112,10 @@ testimony merge -session "SESSION_FOLDER"
 2. Expand **Transcript, interactions and screen recording**. Add a
    [transcript](../reference/session-directory.md#transcriptjsonl) or an
    [interaction log](../reference/session-directory.md#interactionsjsonl).
-   Either file also works without audio. Each file can be up to 16 MiB.
+   Either file also works without audio. Keep each file and the merged
+   timeline within 16 MiB, with up to 4 MiB per encoded line including
+   its line ending. Leave room for the IDs and fields that Testimony
+   adds during the merge.
    Transcript times are seconds from the start of the session.
    For a log, enter the recording’s start time in epoch
    milliseconds. Use the value from the recovery screen or `t0_epoch_ms`

@@ -55,9 +55,11 @@ only to that run.
 
 `testimony import` uses the cast header’s timestamp, which has whole-second
 precision. A missing timestamp gives an offset of zero. The importer
-uses the first output fragment’s time for each group of terminal text.
-A line that takes time to appear therefore has a single time in the
-timeline. An explicit `-offset` applies to that import.
+timestamps each group of terminal output at its first fragment.
+A newline, a pause of at least 250 milliseconds, a span of one second,
+or the record size limit starts a new group. A slowly printed line can
+therefore appear at several points on the timeline. An explicit
+`-offset` applies to that import.
 
 ### Checking the match
 

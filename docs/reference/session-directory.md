@@ -58,9 +58,13 @@ contains those records directly, without an enclosing array.
 | File or input | Limit |
 |---|---|
 | `manifest.json` | 1 MiB |
+| `audio.offset.json` | 64 KiB |
 | `interactions.jsonl`, `transcript.jsonl`, `timeline.jsonl`, `findings.jsonl`, `tests.jsonl`, `refs.jsonl` | 4 MiB per line and 16 MiB per file, including appended reviews |
 | `events.rrweb.jsonl` | 4 MiB per record, no 16 MiB total limit |
 | `terminal.cast` | 16 MiB per line and 64 MiB per file |
+| Application and participant ID in the browser | 160 UTF-16 code units per field |
+| Tasks in the browser | 3,000 UTF-16 code units in total |
+| Session details sent by the browser | 16 KiB of JSON |
 | Browser audio import | 256 MiB for the source file and two hours of decoded audio |
 | Browser recording | Two hours of audio and up to 512 MiB of video |
 | Browser video import | 512 MiB, with separate microphone audio |
@@ -142,13 +146,19 @@ decimal places after adding the audio offset. Imported transcripts already
 use session-relative seconds. The participant ID in the manifest and the
 speaker label on an utterance are independent.
 
+The **Required** column applies to imports. `transcribe` generates IDs
+in order, trims surrounding whitespace, and drops segments with no
+visible text. `merge` preserves imported text, including whitespace
+and blank values. It leaves a missing ID or text field empty. Supply
+a unique `utt-*` ID for each utterance you want to cite in findings.
+
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `id` | string | yes | unique utterance ID such as `utt-001`. Generated IDs follow transcript order. `merge` refuses duplicates or collisions with generated event IDs |
+| `id` | string | no | utterance ID such as `utt-001`. Non-empty IDs must be unique after text cleaning and must not collide with generated event IDs |
 | `t0` | number | yes | utterance start in session-relative seconds, within ±1 billion seconds |
 | `t1` | number | no | utterance end in session-relative seconds, within ±1 billion seconds. `merge` uses `t0` for a missing or earlier end |
-| `speaker` | string | no | speaker label, defaulting to `"P1"` when the engine supplies none |
-| `text` | string | yes | utterance text, whitespace-trimmed (segments that are empty, whitespace-only, or invisible-only Unicode are dropped) |
+| `speaker` | string | no | speaker label. `transcribe` uses `P1` when the engine supplies none |
+| `text` | string | no | utterance text |
 | `words` | array | no | word timings from WhisperX. Each entry contains `w` (word) and `t` (start in seconds). Words with no visible text or timestamp are omitted, as are non-finite times and times outside ±1 billion seconds before or after applying the offset |
 
 ```json
@@ -210,7 +220,7 @@ The report and analysis request use this timeline.
 |---|---|---|---|
 | `t` | number | yes | entry time in session-relative seconds, within ±1 billion seconds |
 | `src` | string | yes | `"speech"` or `"event"` |
-| `id` | string | yes | unique evidence ID, copied from the transcript for speech or assigned in input order for events (`ev-001`, `ev-002`, …) |
+| `id` | string | yes | the transcript ID for speech (empty if omitted on import) or an event ID assigned in input order (`ev-001`, `ev-002`, …) |
 | `payload` | object | yes | source-dependent, see below |
 
 For speech, `t` is the utterance start. The payload contains `t1` (the end, within ±1 billion seconds), `speaker`, `text` and any aligned `words`.
@@ -268,6 +278,10 @@ existing findings file.
 
 **Finding record**
 
+For quote comparisons, Testimony replaces tabs with spaces and removes
+control characters, Unicode formatting characters, and line and paragraph
+separators from both texts. Case and ordinary spaces still matter.
+
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `id` | string | yes | unique ID with an `F-` prefix and three digits, e.g. `F-001` |
@@ -275,7 +289,7 @@ existing findings file.
 | `type` | string | yes | one of `bug`, `friction`, `inconsistency`, `preference`, `idea` |
 | `severity` | integer | yes | severity from `1` (cosmetic) through `2` (minor), `3` (major) and `4` (blocker) |
 | `mode` | string | no | `A` (your application, the default) or `B` (a third-party application used as a reference). Test drafting and code mapping exclude `B` findings. |
-| `quote` | string | yes | a verbatim substring of the `text` of one *cited* evidence utterance — no normalisation, never joined across utterances |
+| `quote` | string | yes | a non-blank passage from a single cited `utt-*` utterance after text cleaning. A quote cannot span utterances |
 | `evidence` | array of strings | yes | one to 64 timeline IDs, with at least one cited utterance (`utt-*`) |
 | `ui` | object | no | optional `selector` and `route` values, each matching an event on the timeline |
 | `status` | string | yes | always `"unverified"` on ingest |
@@ -320,7 +334,7 @@ each review, preserving the original draft and its history.
 | `steps` | array of strings | yes | one to 32 non-empty steps in reproduction order |
 | `expected` | string | yes | non-empty description of the expected behaviour |
 | `observed` | string | yes | non-empty description of the observed behaviour |
-| `rationale_quote` | string | yes | **equal** to the source finding's `quote`, byte for byte — the drafting step carries evidence forward and never introduces any |
+| `rationale_quote` | string | yes | the entire source finding’s `quote` after the same [text cleaning](#findingsjsonl) on both sides |
 | `severity` | integer | yes | **equal** to the source finding's `severity`, so triage order survives the hand-off unaltered |
 | `status` | string | yes | `"proposed"` on import, even if the answer omits the field or supplies another value |
 
