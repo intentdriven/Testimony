@@ -220,6 +220,19 @@ func TestCoalescerDropsRecordsThatRenderEmpty(t *testing.T) {
 	}
 }
 
+func TestCoalescerDropsFormattingButKeepsVisibleBytes(t *testing.T) {
+	colored := "\x1b[32mOK\x1b[0m\r\n"
+	c := run(t, 0,
+		out(0.0, "\x1b[31m\x1b[0m\r\n"),
+		out(0.5, "\u009b2K\t\r\n"),
+		out(1.0, colored),
+		out(1.5, "`\n"),
+	)
+	if got := texts(c.records); c.dropped != 2 || !equalStrings(got, []string{colored, "`\n"}) {
+		t.Errorf("format-only rows need dropping without rewriting visible rows: %q, dropped %d", got, c.dropped)
+	}
+}
+
 func TestCoalescerAppliesTheOffset(t *testing.T) {
 	c := run(t, -30000, out(0.000, "early\n"))
 	if len(c.records) != 1 {

@@ -623,8 +623,18 @@ func SafeInline(s string) string {
 // flag, echoed on the success line, and then rendered as "not recorded" in the
 // report — the tool contradicting itself about what it had just stored.
 func CodeRendersEmpty(s string) bool {
+	return rendersEmpty(s, true)
+}
+
+// TextRendersEmpty checks for visible plain text without allocating
+// a sanitized copy. Backticks count as visible outside code spans.
+func TextRendersEmpty(s string) bool {
+	return rendersEmpty(s, false)
+}
+
+func rendersEmpty(s string, code bool) bool {
 	for _, r := range s {
-		if r = safeRune(r); r >= 0 && r != '`' && !unicode.IsSpace(r) {
+		if r = safeRune(r); r >= 0 && (!code || r != '`') && !unicode.IsSpace(r) {
 			return false
 		}
 	}

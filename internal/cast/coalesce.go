@@ -181,7 +181,7 @@ func (c *coalescer) close() error {
 	// the transcribe.mapSegments rule. The archived terminal.cast holds those
 	// bytes verbatim, which is what makes this a rendering decision rather than
 	// a loss of evidence.
-	if strings.TrimSpace(session.SafeText(text)) == "" {
+	if session.TextRendersEmpty(timeline.TerminalText(text)) {
 		c.dropped++
 		return nil
 	}
