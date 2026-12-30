@@ -7,6 +7,7 @@ import (
 	"flag"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +45,7 @@ printf '%s' "$1" > "$OPENED"
 		t.Fatal(err)
 	}
 	marker := filepath.Join(tools, "opened")
-	args := []string{"-test.run=^TestUILaunch$", "--", "ui", "-out", root}
+	args := []string{"-test.run=^TestUILaunch$", "--", "open", "-out", root}
 	if !open {
 		args = append(args, "-no-open")
 	}
@@ -70,35 +71,60 @@ printf '%s' "$1" > "$OPENED"
 	if err != nil {
 		t.Fatalf("no URL: %v", err)
 	}
-	url := strings.TrimSpace(line)
-	if !strings.HasPrefix(url, "http://127.0.0.1:") {
-		t.Fatalf("local URL: %q", url)
+	link, err := url.Parse(strings.TrimSpace(line))
+	if err != nil || link.Scheme != "http" || link.Hostname() != "127.0.0.1" || link.Port() == "" || link.Path != "/" || link.RawQuery != "" || link.User != nil {
+		t.Fatal("expected a private loopback link")
+	}
+	origin := "http://" + link.Host
+	access, ok := strings.CutPrefix(link.Fragment, "access=")
+	if !ok || access == "" {
+		t.Fatal("missing private link fragment")
 	}
 	banner, err := reader.ReadString('\n')
 	if err != nil || !strings.Contains(banner, root) {
 		t.Errorf("missing library location: %q, %v", banner, err)
 	}
 	client := http.Client{Timeout: 5 * time.Second}
-	for path, want := range map[string]string{"/": "<title>Testimony</title>", "/api/sessions": `"sessions":[]`} {
-		response, err := client.Get(url + path)
+	check := func(method, path, key string, status int, contains string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, origin+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := io.ReadAll(response.Body)
-		response.Body.Close()
-		if err != nil || response.StatusCode != 200 || !bytes.Contains(b, []byte(want)) {
-			t.Fatalf("%s returned %s: %.120s (%v)", path, response.Status, b, err)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Origin", origin)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != status || !bytes.Contains(body, []byte(contains)) {
+			t.Fatalf("%s %s: unexpected response (status %d, read error %v)", method, path, res.StatusCode, err)
 		}
 	}
+	check("GET", "/", "", 200, "<title>Testimony</title>")
+	check("GET", "/api/sessions", "", 401, "")
+	check("GET", "/api/sessions", access, 200, `"sessions":[]`)
 	if open {
 		for {
 			opened, err := os.ReadFile(marker)
-			if err == nil && string(opened) == url {
+			if err == nil && len(opened) > 0 {
+				ticket, ok := strings.CutPrefix(string(opened), origin+"/#launch=")
+				if !ok || ticket == "" || strings.Contains(ticket, access) {
+					t.Fatal("expected a separate automatic launch link")
+				}
+				check("POST", "/api/unlock", ticket, 200, `"access":"`+access+`"`)
+				check("POST", "/api/unlock", ticket, 401, "")
 				break
 			}
 			select {
 			case <-ctx.Done():
-				t.Fatalf("browser opened %q, want %q: %v", opened, url, err)
+				t.Fatal("browser did not receive a launch link")
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
